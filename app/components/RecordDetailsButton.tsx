@@ -6,6 +6,8 @@ import { apiRequest } from '../lib/api-client';
 import { appPath } from '../lib/app-path';
 import { Money } from './payroll-ui';
 import { useModalFocus } from './interaction-guards';
+import { PlatformSubsidyCalculation } from './PlatformSubsidyPanel';
+import { LessonForecastCalculation } from './LessonForecastPanel';
 
 export function RecordDetailsButton({record, label = '详情与审批记录'}: {record: SalaryRecord; label?: string}) {
   const [open, setOpen] = useState(false);
@@ -34,6 +36,8 @@ function RecordDetails({id, onClose}: {id: string; onClose: () => void}) {
 }
 export function RecordHistoryContent({result}: {result:{record:SalaryRecord;history:RecordHistoryItem[]}}) {
   return <><RecordContent record={result.record} />
+      <PlatformSubsidyCalculation record={result.record} />
+      <LessonForecastCalculation record={result.record} />
       <h3>提交与审批记录</h3>
       <div className="record-history-list">{result.history.length ? result.history.map((h) => <article className="record-history-entry" key={h.id}>
         <strong>{historyAction(h.action)} · {h.actorName}</strong><p>{formatJapanDateTime(h.createdAt)}</p>

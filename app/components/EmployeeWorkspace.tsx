@@ -198,6 +198,8 @@ function salarySourceLabel(source: EmployeeDetail['salaryRecords'][number]['sour
     self: '本人申报',
     'proxy-single': '他人单条代报',
     'proxy-batch': '他人批量代报',
+    'platform-subsidy': '平台使用补贴（系统生成）',
+    'lesson-forecast': '课时预报（系统按课次生成）',
     recurring: '自动规律',
     'gray-seed': '测试数据',
   })[source] ?? '本人申报';

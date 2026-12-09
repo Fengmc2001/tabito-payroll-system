@@ -16,6 +16,7 @@ import {
 } from '../lib/payroll';
 import { StatusMessage, invalidFormControlMessage } from './form-controls';
 import { AuditTrailPanel } from './payroll-ui';
+import { LessonForecastAdmin } from './LessonForecastAdmin';
 
 export function AdminWorkspace({ currentUserId }: { currentUserId: string }) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -279,6 +280,7 @@ export function AdminWorkspace({ currentUserId }: { currentUserId: string }) {
       )}
 
       </details>
+      <LessonForecastAdmin users={users} departments={departments} />
       <AuditTrailPanel logs={logs} />
 
       </fieldset>

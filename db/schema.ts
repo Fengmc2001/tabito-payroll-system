@@ -177,3 +177,33 @@ export const payrollSeedEntities = sqliteTable('payroll_seed_entities', {
   primaryKey({ columns: [table.seedTag, table.entityType, table.entityId] }),
   index('idx_payroll_seed_entities_tag').on(table.seedTag, table.createdAt),
 ]);
+
+// 课时预报 (John 2026-12-09): which platform teacher account each payroll account is (做法 A: one row per person,
+// unique on both sides), with the defaults the generated drafts use. Not part of the core schema probe: the
+// forecast feature checks these two tables itself and stays off where they are missing.
+export const payrollPlatformTeachers = sqliteTable('payroll_platform_teachers', {
+  userId: text('user_id').primaryKey(),
+  platformAccountId: text('platform_account_id').notNull().unique(),
+  platformDisplayName: text('platform_display_name').notNull().default(''),
+  departmentKey: text('department_key').notNull(),
+  checkUserId: text('check_user_id').notNull(),
+  autoForecast: integer('auto_forecast', { mode: 'boolean' }).notNull().default(true),
+  createdByUserId: text('created_by_user_id').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedByUserId: text('updated_by_user_id').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+// One row per platform session the forecast has settled (generated, or skipped because the teacher had
+// hand-filled that day), so a session is never generated twice.
+export const payrollLessonForecastClaims = sqliteTable('payroll_lesson_forecast_claims', {
+  sessionId: text('session_id').primaryKey(),
+  month: text('month').notNull(),
+  userId: text('user_id').notNull(),
+  status: text('status').notNull(),
+  recordId: text('record_id'),
+  detailJson: text('detail_json').notNull(),
+  createdAt: text('created_at').notNull(),
+}, (table) => [
+  index('idx_payroll_lesson_forecast_claims_month').on(table.month, table.userId),
+]);

@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { FileNameInput, Field, FormSection, StatusMessage, invalidFormControlMessage } from './form-controls';
 import { useFeedback, useUnsavedChanges, useUploadTracker } from './interaction-guards';
 import { PROFILE_TEXT_MAX_LENGTH, Profile, birthdayIsValid, today, normalizePayeeProfile } from '../lib/payroll';
+import { platformNameChangeError, platformNameLockApplies, platformNameRule } from '../lib/platform-login';
 
 type ProfileTab = 'basic' | 'documents' | 'payment' | 'password';
 
@@ -11,6 +12,8 @@ export function ProfileEditor({
   profile,
   profileVersion,
   firstTime = false,
+  platformName = null,
+  passwordSet = true,
   onSave,
   onResetPassword,
   onUpload,
@@ -18,6 +21,9 @@ export function ProfileEditor({
   profile: Profile;
   profileVersion: string;
   firstTime?: boolean;
+  // Linked to a platform account (平台老师对应表): the Chinese name follows the platform name.
+  platformName?: string | null;
+  passwordSet?: boolean;
   onSave: (profile: Profile, expectedProfileVersion: string) => Promise<{ error?: string; profileVersion?: string }>;
   onResetPassword: (oldPassword: string, newPassword: string) => Promise<string | null>;
   onUpload?: (file: File) => Promise<string>;
@@ -68,6 +74,13 @@ export function ProfileEditor({
     if (!draft.lastNameCn.trim() || !draft.firstNameCn.trim()) {
       setMessageTone('error');
       setMessage('中文姓和中文名为必填项。');
+      setTab('basic');
+      return;
+    }
+    const nameError = platformName ? platformNameChangeError(platformName, profile, draft) : null;
+    if (nameError) {
+      setMessageTone('error');
+      setMessage(nameError);
       setTab('basic');
       return;
     }
@@ -153,11 +166,12 @@ export function ProfileEditor({
 
         <div className="profile-editor__panel">
           {tab === 'password' ? (
-            <PasswordPanel onResetPassword={onResetPassword} />
+            <PasswordPanel onResetPassword={onResetPassword} passwordSet={passwordSet} />
           ) : (
             <form onSubmit={save} onInvalidCapture={reportInvalid}>
               <fieldset className="form-operation-fields" disabled={busy || uploading}>
-              {tab === 'basic' && <BasicFields draft={draft} firstTime={firstTime} setField={setField} />}
+              {tab === 'basic' && <BasicFields draft={draft} firstTime={firstTime} setField={setField}
+                nameNote={platformName && platformNameLockApplies(platformName) ? platformNameRule(platformName, profile) : ''} />}
               {tab === 'documents' && <DocumentFields draft={draft} setField={setField} onUpload={trackUpload} />}
               {tab === 'payment' && <PaymentFields draft={draft} setField={setField} onUpload={trackUpload} />}
               <StatusMessage message={message} tone={messageTone} eventId={messageRevision} />
@@ -195,10 +209,12 @@ function BasicFields({
   draft,
   firstTime,
   setField,
+  nameNote = '',
 }: {
   draft: Profile;
   firstTime: boolean;
   setField: <K extends keyof Profile>(field: K, value: Profile[K]) => void;
+  nameNote?: string;
 }) {
   return (
     <FormSection title="基本信息">
@@ -209,6 +225,7 @@ function BasicFields({
         <Field label="中文名" required>
           <input maxLength={PROFILE_TEXT_MAX_LENGTH} value={draft.firstNameCn} onChange={(event) => setField('firstNameCn', event.target.value)} required />
         </Field>
+        {nameNote && <p className="muted-text platform-name-note">{nameNote}</p>}
         <Field label="拼音姓">
           <input maxLength={PROFILE_TEXT_MAX_LENGTH} value={draft.lastNamePinyin} onChange={(event) => setField('lastNamePinyin', event.target.value)} />
         </Field>
@@ -391,8 +408,10 @@ function PaymentFields({
 
 function PasswordPanel({
   onResetPassword,
+  passwordSet,
 }: {
   onResetPassword: (oldPassword: string, newPassword: string) => Promise<string | null>;
+  passwordSet: boolean;
 }) {
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -429,6 +448,14 @@ function PasswordPanel({
     setNewPassword('');
     setConfirm('');
   };
+
+  if (!passwordSet) {
+    return (
+      <FormSection title="重设密码">
+        <p className="muted-text">这个账号是从旅人平台自动开的，还没有设密码：平时从平台点『工资申报』进来即可。需要用邮箱和密码登录时，请联系管理员设置密码。</p>
+      </FormSection>
+    );
+  }
 
   return (
     <form

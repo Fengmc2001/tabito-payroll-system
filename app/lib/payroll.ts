@@ -1,3 +1,4 @@
+import type { LessonForecastBasis } from './lesson-forecast';
 export type AppRoute =
   | '/'
   | '/account/login'
@@ -35,7 +36,7 @@ export type RecordHistoryItem = { id: number | string; actorName: string; action
 export type AccountStatus = 'active' | 'disabled';
 export type CurrencyCode = 'JPY' | 'CNY';
 export type CurrencyAmounts = Record<CurrencyCode, number>;
-export type SalaryRecordSource = 'self' | 'proxy-single' | 'proxy-batch' | 'recurring' | 'gray-seed';
+export type SalaryRecordSource = 'self' | 'proxy-single' | 'proxy-batch' | 'recurring' | 'gray-seed' | 'platform-subsidy' | 'lesson-forecast';
 export type PayrollBatchMode = 'fixed' | 'calendar';
 
 export type Profile = {
@@ -75,6 +76,7 @@ export type Profile = {
 };
 
 export type SalaryRecord = {
+  forecastBasis?: LessonForecastBasis;
   includeTravel?: boolean;
   includeSubsidies?: boolean;
   voidedAt?: string;
@@ -127,6 +129,11 @@ export type StoredAccount = {
   access?: AccountAccess;
   id: string;
   profileVersion?: string;
+  // For an account the platform login opened: the name of its platform account (平台老师对应表), which the Chinese name
+  // follows. Null for every other account, including ones linked in the 对应表 afterwards (their name is their own).
+  platformName?: string | null;
+  // False for an account a platform login created and no administrator has set a password for yet.
+  passwordSet?: boolean;
   email: string;
   role: AccountRole;
   status: AccountStatus;
@@ -716,6 +723,9 @@ export function cloneAsDraft(record: SalaryRecord, userId: string) {
     source: 'self',
     batchId: null,
     recurringRuleId: null,
+    // A copy of a 课时预报 is an ordinary hand-filled record: no stored working, and not the generated explanation.
+    forecastBasis: undefined,
+    memo: record.source === 'lesson-forecast' ? '' : record.memo,
     createdAt: timestamp,
     updatedAt: timestamp,
   });
@@ -725,17 +735,97 @@ export function monthIsValid(value: string) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
+// targetOrigin: this site's origin, or every origin this same server is reached at (the public one plus, when 一键进入 is
+// configured, the platform's — the payroll is served under /payroll on both).
 export function mutationRequestIsSameOrigin(
   method: string,
   requestOrigin: string | null,
-  targetOrigin: string,
+  targetOrigin: string | readonly string[],
   fetchSite: string | null,
 ) {
   const normalizedMethod = method.toUpperCase();
   if (normalizedMethod === 'GET' || normalizedMethod === 'HEAD' || normalizedMethod === 'OPTIONS') return true;
-  if (requestOrigin && requestOrigin !== targetOrigin) return false;
+  const targets: readonly string[] = typeof targetOrigin === 'string' ? [targetOrigin] : targetOrigin;
+  if (requestOrigin && !targets.includes(requestOrigin)) return false;
   const normalizedFetchSite = fetchSite?.toLowerCase();
   return normalizedFetchSite !== 'cross-site' && normalizedFetchSite !== 'same-site';
+}
+
+// 平台使用补贴 (John 2026-12-09): from 20 active student accounts at the end of the month, CNY 1,000, plus CNY 100 for
+// every account above 20, all times 0.7; below 20 nothing is paid that month.
+export const PLATFORM_SUBSIDY_THRESHOLD = 20;
+export const PLATFORM_SUBSIDY_BASE_CNY = 1000;
+export const PLATFORM_SUBSIDY_STEP_CNY = 100;
+// John 2026-12-09 10:08「按0.7计算」→ the whole subsidy is paid at 70%: (1,000 + (N−20)×100) × 0.7. Kept as 7/10 so
+// every amount stays a whole yuan (the bracket is always a multiple of 100).
+export const PLATFORM_SUBSIDY_RATE_NUMERATOR = 7;
+export const PLATFORM_SUBSIDY_RATE_DENOMINATOR = 10;
+export const PLATFORM_SUBSIDY_RATE_LABEL = '0.7';
+
+export function platformUsageSubsidyAmount(headcount: number) {
+  if (!Number.isInteger(headcount) || headcount < PLATFORM_SUBSIDY_THRESHOLD) return 0;
+  const bracket = PLATFORM_SUBSIDY_BASE_CNY + (headcount - PLATFORM_SUBSIDY_THRESHOLD) * PLATFORM_SUBSIDY_STEP_CNY;
+  return Math.round((bracket * PLATFORM_SUBSIDY_RATE_NUMERATOR) / PLATFORM_SUBSIDY_RATE_DENOMINATOR);
+}
+
+const yuan = (value: number) => value.toLocaleString('en-US');
+
+// The working of one subsidy, step by step, for the reviewer and the recipient (John 2026-12-09「记得照顾审核，他要看清那个预报怎么算的」).
+// Counted at 0:00 Japan time on the 1st of the next month (the scheduler's cutoff), so that time follows from the month.
+export function platformSubsidyWorking(month: string, headcount: number) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const next = monthNumber === 12 ? `${year + 1}-01` : `${year}-${String(monthNumber + 1).padStart(2, '0')}`;
+  const extra = Math.max(0, headcount - PLATFORM_SUBSIDY_THRESHOLD);
+  const bracket = headcount < PLATFORM_SUBSIDY_THRESHOLD ? 0 : PLATFORM_SUBSIDY_BASE_CNY + extra * PLATFORM_SUBSIDY_STEP_CNY;
+  const amount = platformUsageSubsidyAmount(headcount);
+  const steps = headcount < PLATFORM_SUBSIDY_THRESHOLD
+    ? [`${headcount} 个，不满 ${PLATFORM_SUBSIDY_THRESHOLD} 个，当月不发`]
+    : [
+      `超过 ${PLATFORM_SUBSIDY_THRESHOLD} 个的部分：${headcount}－${PLATFORM_SUBSIDY_THRESHOLD}＝${extra} 个`,
+      `乘 ${PLATFORM_SUBSIDY_RATE_LABEL} 之前：${yuan(PLATFORM_SUBSIDY_BASE_CNY)}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY}＝${yuan(bracket)} 元`,
+      `乘 ${PLATFORM_SUBSIDY_RATE_LABEL}：${yuan(bracket)}×${PLATFORM_SUBSIDY_RATE_LABEL}＝${yuan(amount)} 元`,
+    ];
+  return {
+    month,
+    headcount,
+    countedAt: `${next}-01 0:00（日本时间）`,
+    rule: `${PLATFORM_SUBSIDY_THRESHOLD} 个起 ${yuan(PLATFORM_SUBSIDY_BASE_CNY)} 元，每多 1 个＋${PLATFORM_SUBSIDY_STEP_CNY} 元，合计乘 ${PLATFORM_SUBSIDY_RATE_LABEL}；不满 ${PLATFORM_SUBSIDY_THRESHOLD} 个当月不发，不设上限`,
+    extra,
+    bracket,
+    amount,
+    steps,
+  };
+}
+
+const PLATFORM_SUBSIDY_CONTENT_PATTERN = /^平台使用补贴 (\d{4}-\d{2})（\d+ 月 \d+ 日正常学生账号 (\d+) 人：([^）]+)）$/;
+
+export function parsePlatformSubsidyContent(content: string) {
+  const match = PLATFORM_SUBSIDY_CONTENT_PATTERN.exec(content.trim());
+  return match ? { month: match[1], headcount: Number(match[2]), formula: match[3] } : null;
+}
+
+// For a system-declared subsidy record: the working, plus whether the record's amount still equals it
+// (an administrator may have changed the record after it was generated).
+// 本人申报页「系统自动申报 · 只读」：本人的平台使用补贴，所有月份（不受申报月份影响），作废的不列，新的在前。
+// 2026-12-09：首页那一栏之外，申报记录里也要留一份（仍然只读、不能改）。
+export function systemDeclaredRecords<T extends { source?: string; status: number; workDate: string; id: string }>(records: T[]): T[] {
+  return records
+    .filter((record) => record.source === 'platform-subsidy' && record.status !== 5)
+    .sort((left, right) => right.workDate.localeCompare(left.workDate) || right.id.localeCompare(left.id));
+}
+
+export function platformSubsidyBreakdown(record: { source?: string; workContent: string; finalSalary: number; currency: string }) {
+  if (record.source !== 'platform-subsidy') return null;
+  const parsed = parsePlatformSubsidyContent(record.workContent);
+  if (!parsed) return { parsed: false as const };
+  const working = platformSubsidyWorking(parsed.month, parsed.headcount);
+  return { parsed: true as const, ...working, formula: parsed.formula,
+    matches: record.currency === 'CNY' && Math.round(record.finalSalary) === working.amount };
+}
+
+export function previousMonth(month: string) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return `${monthNumber === 1 ? year - 1 : year}-${String(monthNumber === 1 ? 12 : monthNumber - 1).padStart(2, '0')}`;
 }
 
 export function monthDateRange(month: string) {

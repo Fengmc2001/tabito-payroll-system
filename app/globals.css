@@ -164,6 +164,7 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 
 .form-field {
   display: grid;
+  align-content: start;
   gap: 7px;
   min-width: 0;
 }
@@ -421,6 +422,17 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 
 .landing-card { overflow: hidden; padding: 0; }
 
+.platform-subsidy-card { margin-top: 20px; }
+.platform-subsidy-card .content-card__heading { margin-bottom: 12px; }
+.platform-subsidy-card__note { margin: 0 0 18px; color: var(--xly-muted); font-size: 13px; line-height: 1.7; }
+.platform-subsidy-calc { margin: 16px 0; padding: 14px 16px; border: 1px solid var(--xly-border); border-radius: 10px; background: var(--xly-page); }
+.platform-subsidy-calc h4 { margin: 0 0 10px; font-size: 15px; }
+.platform-subsidy-calc p { margin: 8px 0; line-height: 1.7; }
+.platform-subsidy-calc__steps { margin: 8px 0; padding-left: 1.4em; font-size: 14px; line-height: 1.9; font-variant-numeric: tabular-nums; }
+.platform-subsidy-calc__note { color: var(--xly-muted); font-size: 13px; }
+.platform-subsidy-calc__warning { color: var(--xly-danger); font-weight: 600; }
+.review-system-tag { display: block; margin-top: 2px; color: var(--xly-muted); font-size: 12px; white-space: nowrap; }
+
 .landing-card__intro {
   padding: 42px 42px 33px;
   background: linear-gradient(119deg, #f3f6fd, #fff);
@@ -576,6 +588,8 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 .salary-record-section--pending { border-color: #e9dcc3; background: #fffefd; }
 .salary-record-section--rejected { border-color: #ebd4d6; background: #fffdfd; }
 .salary-record-section--approved { border-color: #cedfd5; background: #fbfefc; }
+.salary-record-section--system { margin-bottom: 20px; border-color: #d3dbe8; background: #fbfcfe; }
+.salary-system-records__note { margin: -4px 0 12px; color: var(--xly-muted); font-size: 12px; line-height: 1.6; }
 .salary-draft-section .empty-state, .salary-record-section .empty-state { border-radius: 0; }
 .record-details-link { border: 0; padding: 4px 0; color: var(--xly-blue); background: none; font: inherit; cursor: pointer; text-align: left; }
 .record-details-link:hover, .record-details-link:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
@@ -1419,4 +1433,52 @@ input, select, textarea { max-width: 100%; min-width: 0; }
   .access-check { align-items: flex-start; }
   .access-check input { margin-top: 3px; }
   .salary-calculation { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.lesson-forecast-changed-tag { display: block; margin-top: 2px; color: var(--xly-danger); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.lesson-forecast-calc__changed { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--xly-danger); border-radius: 8px; color: var(--xly-danger); }
+.lesson-forecast-calc__changed p { margin: 4px 0; }
+.lesson-forecast-calc__diff { border-collapse: collapse; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.lesson-forecast-calc__diff th, .lesson-forecast-calc__diff td { padding: 3px 12px 3px 0; text-align: left; font-weight: normal; }
+.lesson-forecast-calc__diff thead th { color: var(--xly-muted); font-size: 12px; }
+.lesson-forecast-edit-note { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--xly-border); border-radius: 8px; background: var(--xly-page); font-size: 13px; line-height: 1.7; }
+.lesson-forecast-edit-note p { margin: 2px 0; }
+.lesson-forecast-edit-note__changed { color: var(--xly-danger); }
+/* 课时预报 · 平台老师对应表：和「部门设置」「账号角色、状态与密码」同一种折叠块（12-09 UI 检查） */
+.lesson-forecast-admin > summary .lesson-forecast-admin__badge { margin-left: 10px; border-radius: 999px; padding: 2px 9px; color: var(--xly-danger); background: #fdf0f0; font-size: 12px; font-weight: 700; vertical-align: 2px; }
+.lesson-forecast-admin p { margin: 0 0 12px; color: var(--xly-muted); font-size: 13px; line-height: 1.7; }
+.lesson-forecast-admin h4 { margin: 20px 0 10px; color: var(--xly-navy-deep); font-size: 14px; }
+.lesson-forecast-admin__table { min-width: 720px; }
+.lesson-forecast-admin__form { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px 16px; align-items: end; margin-top: 4px; }
+.lesson-forecast-admin__form h4 { grid-column: 1 / -1; margin-bottom: 0; }
+.lesson-forecast-admin__form label { display: grid; gap: 7px; min-width: 0; color: #394562; font-size: 13px; font-weight: 600; line-height: 1.3; }
+.lesson-forecast-admin__form label select, .lesson-forecast-admin__form label input:not([type="checkbox"]) { width: 100%; }
+.lesson-forecast-admin__form label.checkbox-label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.lesson-forecast-admin__actions { display: flex; flex-wrap: wrap; gap: 10px; grid-column: 1 / -1; }
+.lesson-forecast-admin__suggestions ul, .lesson-forecast-admin__runs ul { margin: 6px 0 12px; padding-left: 1.2em; color: #35415c; font-size: 13px; line-height: 1.9; }
+.lesson-forecast-admin li > button { margin-left: 8px; border: 0; padding: 0; color: var(--xly-blue); background: none; font-size: 13px; }
+.lesson-forecast-admin li > button:hover:not(:disabled) { text-decoration: underline; }
+.lesson-forecast-admin li > .salary-audit-note { display: block; max-width: none; margin: 0 0 4px; line-height: 1.6; }
+.review-system-tag, .lesson-forecast-changed-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.lesson-forecast-admin__form input[type="checkbox"] { width: 16px; height: 16px; margin-right: 6px; }
+.platform-name-note { grid-column: 1 / -1; margin: -6px 0 0; font-size: 12px; line-height: 1.6; }
+
+/* 12-09 UI 检查：工资表里课时预报标签可以换行，日期、负责人、「详情与审批记录」等短列不再被挤成两三行 */
+.salary-table td { white-space: nowrap; }
+.salary-table td .review-system-tag { min-width: 12em; max-width: 18em; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.salary-table td .lesson-forecast-changed-tag { min-width: 0; max-width: 18em; white-space: normal; }
+.lesson-forecast-changed-tag > span { white-space: nowrap; }
+.salary-table td .salary-audit-note { min-width: 8em; max-width: 16em; white-space: normal; }
+
+/* 12-09 UI 检查：「平台使用补贴」只有 5 个短列，不套用大表格的 850px 最小宽度（窄窗口里「状态」被藏到右边）；
+   手机上每月一张卡片，金额和状态不用左右滑才看得到 */
+.platform-subsidy-table { min-width: 0; }
+@media (max-width: 640px) {
+  .platform-subsidy-card .data-table-wrap { overflow-x: visible; }
+  .platform-subsidy-table thead { display: none; }
+  .platform-subsidy-table, .platform-subsidy-table tbody, .platform-subsidy-table tr { display: block; width: 100%; }
+  .platform-subsidy-table tr { padding: 8px 12px; }
+  .platform-subsidy-table tr + tr { border-top: 1px solid var(--xly-border); }
+  .platform-subsidy-table td { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; padding: 5px 0; text-align: right; }
+  .platform-subsidy-table td::before { content: attr(data-label); flex: none; color: var(--xly-muted); font-size: 12px; font-weight: 600; text-align: left; }
+  .platform-subsidy-table td .salary-audit-note { text-align: right; }
 }
