@@ -2,13 +2,13 @@
 
 import {
   PLATFORM_SUBSIDY_BASE_CNY,
-  PLATFORM_SUBSIDY_RATE_LABEL,
   PLATFORM_SUBSIDY_STEP_CNY,
   PLATFORM_SUBSIDY_THRESHOLD,
   STATUS,
   SalaryRecord,
   parsePlatformSubsidyContent,
   platformSubsidyBreakdown,
+  platformSubsidyFormulaIsLegacy,
 } from '../lib/payroll';
 import { Money } from './payroll-ui';
 
@@ -43,7 +43,8 @@ export function PlatformSubsidyPanel({ records }: { records: SalaryRecord[] }) {
       </div>
       <p className="platform-subsidy-card__note">
         {`每月 1 日（日本时间）按平台上月底正常学生账号自动生成并提交审核：${PLATFORM_SUBSIDY_THRESHOLD} 个起 ${PLATFORM_SUBSIDY_BASE_CNY.toLocaleString('en-US')} 元，`}
-        {`每多 1 个＋${PLATFORM_SUBSIDY_STEP_CNY} 元，合计再乘 ${PLATFORM_SUBSIDY_RATE_LABEL}；试听和测试账号不算。这里的记录不用填写或修改；被驳回时由管理员处理。`}
+        {`每多 1 个＋${PLATFORM_SUBSIDY_STEP_CNY} 元；试听和测试账号不算。这里的记录不用填写或修改；被驳回时由管理员处理。`}
+        {rows.some((row) => platformSubsidyFormulaIsLegacy(row.formula)) && '算式以「×0.7」结尾的是按旧规则（合计乘 0.7）生成的记录。'}
       </p>
       <div className="data-table-wrap" tabIndex={0} role="region" aria-label="平台使用补贴（可左右滑动）">
         <table className="data-table platform-subsidy-table">
@@ -87,6 +88,7 @@ export function PlatformSubsidyCalculation({ record }: { record: SalaryRecord })
           <div><dt>按规则应发</dt><dd><Money amount={breakdown.amount} currency="CNY" /></dd></div>
         </dl>
         <p><b>规则：</b>{breakdown.rule}。</p>
+        {breakdown.legacyRate && <p className="platform-subsidy-calc__note">这条是按旧规则（合计乘 0.7）生成的；现在的规则不再乘 0.7。</p>}
         <ol className="platform-subsidy-calc__steps">{breakdown.steps.map((step) => <li key={step}>{step}</li>)}</ol>
         {!breakdown.matches && <p className="platform-subsidy-calc__warning" role="alert">
           {`这条记录的金额与按人数算出的 ${breakdown.amount.toLocaleString('en-US')} 元（人民币）不一致，可能被改过，请核对后再审。`}

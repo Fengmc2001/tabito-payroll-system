@@ -80,6 +80,8 @@ function RecordContent({record:r}: {record: SalaryRecord}) {
 }
 function historyAction(action: string) {
   if (action === 'salary.void') return '作废申报';
+  if (action === 'salary.platform_subsidy_restate') return '按新规则改金额';
+  if (action === 'salary.platform_subsidy_restate_undo') return '撤回改动，恢复原金额';
   const names: Record<string,string> = {'salary.create':'创建草稿','salary.update':'修改草稿','salary.submit':'提交审核','salary.approve':'审核通过','salary.reject':'驳回','salary.reopen':'撤回或退回修改','salary.reassign':'转交审核','salary.proxy_submit':'代报提交','salary.proxy_create':'创建代报','salary.proxy_update':'修改代报','salary.proxy_batch_submit':'批量提交','salary.proxy_batch_create':'批量创建','salary.rule_generate':'定期生成'};
   return names[action] || '申报变更';
 }

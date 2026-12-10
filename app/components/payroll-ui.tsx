@@ -73,6 +73,8 @@ export function auditActionLabel(action: string) {
     'salary.rule_generate': '自动生成工资',
     'salary.rule_generate_failed': '自动生成失败',
     'salary.platform_subsidy_skipped': '平台使用补贴未生成',
+    'salary.platform_subsidy_restate': '平台使用补贴按新规则改金额',
+    'salary.platform_subsidy_restate_undo': '平台使用补贴撤回改动（恢复原金额）',
     'access.update': '更新查看与审核配置',
     'salary.reassign': '转交工资审核',
     'salary.reopen': '工资退回修改',

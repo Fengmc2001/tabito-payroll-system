@@ -752,49 +752,64 @@ export function mutationRequestIsSameOrigin(
 }
 
 // 平台使用补贴 (John 2026-12-09): from 20 active student accounts at the end of the month, CNY 1,000, plus CNY 100 for
-// every account above 20, all times 0.7; below 20 nothing is paid that month.
+// every account above 20; below 20 nothing is paid that month.
 export const PLATFORM_SUBSIDY_THRESHOLD = 20;
 export const PLATFORM_SUBSIDY_BASE_CNY = 1000;
 export const PLATFORM_SUBSIDY_STEP_CNY = 100;
-// John 2026-12-09 10:08「按0.7计算」→ the whole subsidy is paid at 70%: (1,000 + (N−20)×100) × 0.7. Kept as 7/10 so
-// every amount stays a whole yuan (the bracket is always a multiple of 100).
-export const PLATFORM_SUBSIDY_RATE_NUMERATOR = 7;
-export const PLATFORM_SUBSIDY_RATE_DENOMINATOR = 10;
-export const PLATFORM_SUBSIDY_RATE_LABEL = '0.7';
+// John 2026-12-09 10:08「按0.7计算」paid the whole subsidy at 70%; John 2026-12-10「把那个0.7去了，不乘0.7了」took it off.
+// A record generated under the old rule ends its formula with 「×0.7」: its working is shown, and checked against its amount,
+// under the rule it was generated with (platformSubsidyBreakdown). A month generated under the old rule can be restated once
+// by maintenance, which rewrites its texts with platformSubsidyContent/Memo (payroll-store) so they match a fresh generation.
+export const PLATFORM_SUBSIDY_LEGACY_RATE_LABEL = '0.7';
+const PLATFORM_SUBSIDY_LEGACY_FORMULA = /×0\.7$/;
 
 export function platformUsageSubsidyAmount(headcount: number) {
   if (!Number.isInteger(headcount) || headcount < PLATFORM_SUBSIDY_THRESHOLD) return 0;
-  const bracket = PLATFORM_SUBSIDY_BASE_CNY + (headcount - PLATFORM_SUBSIDY_THRESHOLD) * PLATFORM_SUBSIDY_STEP_CNY;
-  return Math.round((bracket * PLATFORM_SUBSIDY_RATE_NUMERATOR) / PLATFORM_SUBSIDY_RATE_DENOMINATOR);
+  return PLATFORM_SUBSIDY_BASE_CNY + (headcount - PLATFORM_SUBSIDY_THRESHOLD) * PLATFORM_SUBSIDY_STEP_CNY;
 }
 
 const yuan = (value: number) => value.toLocaleString('en-US');
 
 // The working of one subsidy, step by step, for the reviewer and the recipient (John 2026-12-09「记得照顾审核，他要看清那个预报怎么算的」).
 // Counted at 0:00 Japan time on the 1st of the next month (the scheduler's cutoff), so that time follows from the month.
-export function platformSubsidyWorking(month: string, headcount: number) {
+// legacyRate: a record generated before 2026-12-10, when the total was multiplied by 0.7 (7/10, so every amount stayed a
+// whole yuan: the bracket is always a multiple of 100).
+export function platformSubsidyWorking(month: string, headcount: number, legacyRate = false) {
   const [year, monthNumber] = month.split('-').map(Number);
   const next = monthNumber === 12 ? `${year + 1}-01` : `${year}-${String(monthNumber + 1).padStart(2, '0')}`;
   const extra = Math.max(0, headcount - PLATFORM_SUBSIDY_THRESHOLD);
   const bracket = headcount < PLATFORM_SUBSIDY_THRESHOLD ? 0 : PLATFORM_SUBSIDY_BASE_CNY + extra * PLATFORM_SUBSIDY_STEP_CNY;
-  const amount = platformUsageSubsidyAmount(headcount);
+  const amount = legacyRate ? Math.round((bracket * 7) / 10) : bracket;
+  const rate = PLATFORM_SUBSIDY_LEGACY_RATE_LABEL;
   const steps = headcount < PLATFORM_SUBSIDY_THRESHOLD
     ? [`${headcount} 个，不满 ${PLATFORM_SUBSIDY_THRESHOLD} 个，当月不发`]
-    : [
-      `超过 ${PLATFORM_SUBSIDY_THRESHOLD} 个的部分：${headcount}－${PLATFORM_SUBSIDY_THRESHOLD}＝${extra} 个`,
-      `乘 ${PLATFORM_SUBSIDY_RATE_LABEL} 之前：${yuan(PLATFORM_SUBSIDY_BASE_CNY)}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY}＝${yuan(bracket)} 元`,
-      `乘 ${PLATFORM_SUBSIDY_RATE_LABEL}：${yuan(bracket)}×${PLATFORM_SUBSIDY_RATE_LABEL}＝${yuan(amount)} 元`,
-    ];
+    : legacyRate
+      ? [
+        `超过 ${PLATFORM_SUBSIDY_THRESHOLD} 个的部分：${headcount}－${PLATFORM_SUBSIDY_THRESHOLD}＝${extra} 个`,
+        `乘 ${rate} 之前：${yuan(PLATFORM_SUBSIDY_BASE_CNY)}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY}＝${yuan(bracket)} 元`,
+        `乘 ${rate}：${yuan(bracket)}×${rate}＝${yuan(amount)} 元`,
+      ]
+      : [
+        `超过 ${PLATFORM_SUBSIDY_THRESHOLD} 个的部分：${headcount}－${PLATFORM_SUBSIDY_THRESHOLD}＝${extra} 个`,
+        `${yuan(PLATFORM_SUBSIDY_BASE_CNY)}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY}＝${yuan(amount)} 元`,
+      ];
   return {
     month,
     headcount,
     countedAt: `${next}-01 0:00（日本时间）`,
-    rule: `${PLATFORM_SUBSIDY_THRESHOLD} 个起 ${yuan(PLATFORM_SUBSIDY_BASE_CNY)} 元，每多 1 个＋${PLATFORM_SUBSIDY_STEP_CNY} 元，合计乘 ${PLATFORM_SUBSIDY_RATE_LABEL}；不满 ${PLATFORM_SUBSIDY_THRESHOLD} 个当月不发，不设上限`,
+    rule: `${PLATFORM_SUBSIDY_THRESHOLD} 个起 ${yuan(PLATFORM_SUBSIDY_BASE_CNY)} 元，每多 1 个＋${PLATFORM_SUBSIDY_STEP_CNY} 元`
+      + `${legacyRate ? `，合计乘 ${rate}` : ''}；不满 ${PLATFORM_SUBSIDY_THRESHOLD} 个当月不发，不设上限`,
+    legacyRate,
     extra,
     bracket,
     amount,
     steps,
   };
+}
+
+// The formula a generated record carries: the bracket, and under the old rule 「(…)×0.7」.
+export function platformSubsidyFormulaIsLegacy(formula: string) {
+  return PLATFORM_SUBSIDY_LEGACY_FORMULA.test(formula.trim());
 }
 
 const PLATFORM_SUBSIDY_CONTENT_PATTERN = /^平台使用补贴 (\d{4}-\d{2})（\d+ 月 \d+ 日正常学生账号 (\d+) 人：([^）]+)）$/;
@@ -818,7 +833,7 @@ export function platformSubsidyBreakdown(record: { source?: string; workContent:
   if (record.source !== 'platform-subsidy') return null;
   const parsed = parsePlatformSubsidyContent(record.workContent);
   if (!parsed) return { parsed: false as const };
-  const working = platformSubsidyWorking(parsed.month, parsed.headcount);
+  const working = platformSubsidyWorking(parsed.month, parsed.headcount, platformSubsidyFormulaIsLegacy(parsed.formula));
   return { parsed: true as const, ...working, formula: parsed.formula,
     matches: record.currency === 'CNY' && Math.round(record.finalSalary) === working.amount };
 }

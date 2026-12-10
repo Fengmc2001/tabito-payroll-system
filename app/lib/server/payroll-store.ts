@@ -46,7 +46,6 @@ import {
   mutationRequestIsSameOrigin,
   platformUsageSubsidyAmount,
   PLATFORM_SUBSIDY_BASE_CNY,
-  PLATFORM_SUBSIDY_RATE_LABEL,
   platformSubsidyWorking,
   PLATFORM_SUBSIDY_STEP_CNY,
   PLATFORM_SUBSIDY_THRESHOLD,
@@ -1199,19 +1198,20 @@ function platformSubsidyLockedForOwner(record: { source?: string } | null | unde
   return record?.source === 'platform-subsidy';
 }
 
-function platformSubsidyMemo(month: string, headcount: number) {
+// Exported for one-off maintenance (restating a month generated under the old ×0.7 rule) so its texts match a fresh generation.
+export function platformSubsidyMemo(month: string, headcount: number) {
   const working = platformSubsidyWorking(month, headcount);
   return `系统按平台月底正常学生账号自动生成并提交。统计时间 ${working.countedAt}，计入 ${headcount} 个（试听、测试账号由平台管理员标为不计入，不在此数内）。`
     + `规则：${working.rule}。计算：${working.steps.join('；')}。`;
 }
 
-function platformSubsidyContent(month: string, headcount: number, workDate: string) {
+export function platformSubsidyContent(month: string, headcount: number, workDate: string) {
   const [, monthNumber, day] = workDate.split('-').map(Number);
   const extra = headcount - PLATFORM_SUBSIDY_THRESHOLD;
-  const bracket = extra > 0
-    ? `(${PLATFORM_SUBSIDY_BASE_CNY.toLocaleString('en-US')}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY})`
+  // No ×0.7 since John 2026-12-10「不乘0.7了」; records generated before keep their 「(…)×0.7」 (see platformSubsidyFormulaIsLegacy).
+  const formula = extra > 0
+    ? `${PLATFORM_SUBSIDY_BASE_CNY.toLocaleString('en-US')}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY}`
     : PLATFORM_SUBSIDY_BASE_CNY.toLocaleString('en-US');
-  const formula = `${bracket}×${PLATFORM_SUBSIDY_RATE_LABEL}`;
   return `${PLATFORM_SUBSIDY_CONTENT_PREFIX} ${month}（${monthNumber} 月 ${day} 日正常学生账号 ${headcount} 人：${formula}）`;
 }
 
