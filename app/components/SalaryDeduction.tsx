@@ -38,8 +38,8 @@ function PendingAmount({ amount, currency }: { amount: number; currency: Currenc
   </p>;
 }
 
-export function DeductionDialog({ target, month, records, deduction, onClose, onRefresh }: {
-  target: ManagedUser; month: string; records: SalaryRecord[]; deduction: MonthlyDeduction | null;
+export function DeductionDialog({ target, isSelf, month, records, deduction, onClose, onRefresh }: {
+  target: ManagedUser; isSelf: boolean; month: string; records: SalaryRecord[]; deduction: MonthlyDeduction | null;
   onClose: () => void; onRefresh: () => Promise<void>;
 }) {
   // Keep the version from when the editor opened, even if the parent refreshes.
@@ -106,7 +106,7 @@ export function DeductionDialog({ target, month, records, deduction, onClose, on
       <header><h2 id="deduction-title">{title}</h2><button type="button" className="icon-button" aria-label="关闭控除" disabled={busy} onClick={close}>×</button></header>
       <form onSubmit={submit}>
         <div className={styles.context}>
-          <div><strong>{target.displayName || target.email}</strong><time dateTime={month}>{month}</time></div>
+          <div><strong>{target.displayName || target.email}{isSelf && '（本人）'}</strong><time dateTime={month}>{month}</time></div>
           {prior && <p>当前控除 <Money amount={prior.amount} currency={prior.currency} /> · {prior.reason}</p>}
         </div>
         {!removing && <div className={styles.fields}>
@@ -133,7 +133,8 @@ export function DeductionDialog({ target, month, records, deduction, onClose, on
           <div>调整后实发 {valid ? <Money amount={net[selectedCurrency]} currency={selectedCurrency} /> : <span>—</span>}</div>
           {remaining > 0 && <PendingAmount amount={remaining} currency={selectedCurrency} />}
         </div>
-        <p className="dialog-help">{removing ? '撤销后，老师的月度控除栏将隐藏。'
+        <p className="dialog-help">{isSelf ? (removing ? '撤销后，本人当月的控除栏将隐藏。' : '保存后，可在「本人申报」中查看当月控除和实发金额。')
+          : removing ? '撤销后，老师的月度控除栏将隐藏。'
           : prior ? '保存后将替换该员工本月的控除金额、币种和理由。' : '可在申报前设置。保存后，老师即可看到当月控除金额和理由。'}</p>
         {error && <p className="review-reject-error" role="alert">{error}</p>}
         <footer>

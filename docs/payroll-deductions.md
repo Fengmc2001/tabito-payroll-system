@@ -4,6 +4,8 @@
 
 进入「工资申报 → 他人单条申报」，选好申报对象和月份，点击「添加控除」。选择币种，填写正整数金额和理由，再核对实发预览并保存。即使该员工当月尚未申报，也可以先设置。
 
+管理员给自己设置控除时，在「申报对象」中选择「姓名（本人）」即可。
+
 每人每月只有一笔控除。点击「修改控除」可重新填写币种、总额和理由。例如原金额为 1,000 日元，改为 1,500 日元后当月控除总额为 1,500 日元。「撤销控除」需填写撤销理由，保存后老师端的控除栏消失。操作留有审计记录。
 
 ## 老师
@@ -20,9 +22,30 @@
 
 工资汇总、个人累计和审计按各人各月实发合计。部门及仅本人负责的审核范围展示已通过原额，避免重复分摊。Excel 总览列出实发，员工明细表首行展示当月控除、理由、已控除和待控除，工资明细行保留原额。调整后需重新导出已生成的表格。保存控除不会触发银行转账。
 
-## 发布和验证
+## 自托管升级
 
-在已有版本 0009 的工资库上，备份后通过项目的迁移程序应用一次 `drizzle/0010_monthly_deductions.sql`。该迁移新增独立的控除表和月份索引，保留原工资记录。旧库未运行此迁移时，原工资仍可读取，控除写入将返回 503。
+1. 更新到新版 `main`，按原流程构建。保留原服务的 `PAYROLL_DATA_DIR` 绝对路径和配置。暂停写入，备份该目录中的现有 SQLite 工资库和附件。
+2. 对已完成 0009 的工资库，优先用原部署迁移器从仓库应用一次 `drizzle/0010_monthly_deductions.sql`。已应用 0010 的库跳过此步。仅替换程序文件不会自动建表。
+3. 更新服务并重启，确认历史工资可见，管理员在「他人单条申报」中能选到本人。
+
+若没有迁移器，在第 2 步从新版 `dist/release` 包根目录执行以下命令。先将 `PAYROLL_DATA_DIR` 设为原服务的数据目录。命令仅对已有 0009 表且尚无控除表的库执行。
+
+```sh
+(
+  set -eu
+  db="${PAYROLL_DATA_DIR:?请指定原服务的数据目录}/payroll.sqlite"
+  test -s "$db" && test -s drizzle/0010_monthly_deductions.sql || exit 1
+  test "$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('payroll_lesson_forecast_claims','payroll_platform_teachers')")" = 2
+  test "$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE name='payroll_monthly_deductions'")" = 0
+  sqlite3 -bail "$db" <<'SQL'
+BEGIN IMMEDIATE;
+.read drizzle/0010_monthly_deductions.sql
+COMMIT;
+SQL
+)
+```
+
+## 本地验证
 
 以下检查使用临时 SQLite 数据库和虚构账号。浏览器检查需要本机已安装对应的 Playwright 浏览器。
 

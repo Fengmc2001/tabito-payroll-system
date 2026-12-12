@@ -92,8 +92,8 @@ async function verify() {
   const rows = approved.locator('tbody tr');
   const salaryCard = t.locator('.summary-card--approved');
   const teacherMonth = t.locator('.salary-workspace input[type=month]');
-  const staffData = () => call(admin.context, '/api/staff/payroll/records?userId=' + userId + '&month=' + month);
-  async function adjust(currency, amount, reason, first = false) {
+  const staffData = (ownerId = userId) => call(admin.context, '/api/staff/payroll/records?userId=' + ownerId + '&month=' + month);
+  async function adjust(currency, amount, reason, first = false, ownerId = userId) {
     await (first ? create : edit).tap();
     const input = dialog.getByLabel('控除金额', {exact:true});
     const note = dialog.getByLabel('控除理由', {exact:true});
@@ -119,9 +119,18 @@ async function verify() {
     await save.tap();
     await dialog.waitFor({state:'hidden'});
     await edit.waitFor();
-    const {deduction} = await staffData();
+    const {deduction} = await staffData(ownerId);
     assert.deepEqual([deduction.userId,deduction.month,deduction.currency,deduction.amount,deduction.reason],
-      [userId,month,currency,amount,reason]);
+      [ownerId,month,currency,amount,reason]);
+  }
+  async function revoke() {
+    await edit.tap();
+    await button(dialog, '撤销控除').tap();
+    assert.ok(await button(dialog, '确认撤销').isDisabled());
+    await dialog.getByLabel('撤销理由', {exact:true}).fill('已另行缴纳');
+    await button(dialog, '确认撤销').tap();
+    await dialog.waitFor({state:'hidden'});
+    await create.waitFor();
   }
   async function refreshTeacher(visibleText) {
     await button(t, '刷新状态').tap();
@@ -154,6 +163,45 @@ async function verify() {
   await shown(reviewer.page, '/pay/salary', reviewer.page.locator('.salary-workspace'));
   assert.equal(await reviewer.page.locator('.deduction-summary').count(), 0);
   console.log(engine, 'pre-registration, mandatory amount/reason, employee and month isolation passed');
+
+  // Two different people have a deduction in the same month, before either has wages.
+  const self = admin.account.id;
+  const ownOption = {label:'管理员（本人）'};
+  const delegated = a.locator('.delegated-workspace');
+  const adminSummary = delegated.locator('.deduction-summary');
+  await target.selectOption(ownOption);
+  await adjust('JPY', 2400, '本人年金', true, self);
+  await button(delegated, '刷新').tap();
+  await delegated.locator('.status-message').filter({hasText:'记录已刷新'}).waitFor();
+  await button(a, '关闭提示弹窗').tap();
+  assert.equal(await target.inputValue(), self);
+  assert.match(await adminSummary.innerText(), /本人年金/);
+  await target.selectOption(userId);
+  await adminSummary.filter({hasText:'保险费'}).waitFor();
+  assert.doesNotMatch(await adminSummary.innerText(), /本人年金/);
+  await target.selectOption(ownOption);
+  await adminSummary.filter({hasText:'本人年金'}).waitFor();
+  await adjust('JPY', 2300, '本人年金调整', false, self);
+  await button(a.locator('.app-nav'), '本人申报').tap();
+  const ownSummary = a.locator('.salary-workspace .deduction-summary').filter({hasText:'本人年金调整'});
+  await ownSummary.waitFor();
+  assert.match(await ownSummary.innerText(), /2,300/);
+  assert.equal(await a.getByRole('button',{name:/添加控除|修改控除/}).count(), 0);
+  await shown(a, '/pay/salary/batch', a.locator('.batch-payroll-form'));
+  await target.selectOption(ownOption);
+  assert.equal(await target.inputValue(), self);
+  await shown(a, '/pay/salary/self-batch', a.locator('.app-nav__child[aria-current=page]').filter({hasText:'本人批量申报'}));
+  await target.locator('option[value="' + self + '"]:checked').waitFor({state:'attached'});
+  assert.deepEqual(await target.locator('option:not([value=""])').evaluateAll(options => options.map(o => o.value)), [self]);
+  await shown(a, '/pay/salary/single', edit);
+  await target.selectOption(ownOption);
+  await adminSummary.filter({hasText:'本人年金调整'}).waitFor();
+  await revoke();
+  assert.deepEqual((await call(admin.context, '/api/salary-records')).monthlyDeductions, []);
+  assert.deepEqual(await staffData(), pre);
+  await target.selectOption(userId);
+  await adminSummary.filter({hasText:'保险费'}).waitFor();
+  console.log(engine, 'administrator self-selection, refresh, personal view, edit, removal and batch scope passed');
 
   const yen = await add('05', 12000, 'JPY', '共通数学 · 第 5 回', '线下授课，含答疑');
   await add('08', 500, 'CNY', '讲义校对', '期末习题');
@@ -271,13 +319,7 @@ async function verify() {
   for (const expected of ['月度控除','控除理由','实发','年金及保险费','<v>12000</v>','<v>13500</v>','<v>500</v>']) assert.ok(detailXML.includes(expected), expected);
   assert.ok(!detailXML.includes('<v>10500</v>'));
   await shown(a, '/pay/salary/single', edit);
-  await edit.tap();
-  await button(dialog, '撤销控除').tap();
-  assert.ok(await button(dialog, '确认撤销').isDisabled());
-  await dialog.getByLabel('撤销理由', {exact:true}).fill('已另行缴纳');
-  await button(dialog, '确认撤销').tap();
-  await dialog.waitFor({state:'hidden'});
-  await create.waitFor();
+  await revoke();
   await t.reload();
   await historyMonth.fill(month);
   await t.locator('.history-item').first().waitFor();

@@ -73,7 +73,12 @@ export function DelegatedSalaryWorkspace({
 }) {
   const naturalMonth = defaultPayrollMonth();
   const [month, setMonth] = useState(naturalMonth);
-  const [users, setUsers] = useState<ManagedUser[]>([]);
+  const [availableUsers, setAvailableUsers] = useState<ManagedUser[]>([]);
+  const users = useMemo(() => {
+    const own = availableUsers.filter(user => user.id === currentUserId);
+    if (selfMode) return own;
+    return [...own, ...availableUsers.filter(user => user.id !== currentUserId)];
+  }, [availableUsers, currentUserId, selfMode]);
   const [targetUserId, setTargetUserId] = useState('');
   const [records, setRecords] = useState<SalaryRecord[]>([]);
   const [deduction, setDeduction] = useState<MonthlyDeduction | null>();
@@ -111,14 +116,13 @@ export function DelegatedSalaryWorkspace({
       apiRequest<{ departments: DepartmentOption[]; workManagers: WorkManagerOption[] }>('/api/payroll-options'),
     ]).then(([userResult, optionResult]) => {
       if (cancelled) return;
-      const others = userResult.users.filter((user) => (selfMode ? user.id === currentUserId : user.id !== currentUserId));
-      setUsers(others);
+      setAvailableUsers(userResult.users);
       setDepartments(optionResult.departments);
       setWorkManagers(optionResult.workManagers);
-      const nextTargetUserId = selectionRef.current.targetUserId
-        || others.find((user) => user.status === 'active' && user.role === 'employee')?.id
-        || others[0]?.id
-        || '';
+      const nextTargetUserId = selfMode ? currentUserId : selectionRef.current.targetUserId
+        || userResult.users.find(user => user.status === 'active' && user.role === 'employee')?.id
+        || userResult.users.find(user => user.status === 'active' && user.id !== currentUserId)?.id
+        || currentUserId;
       updateSelection({ targetUserId: nextTargetUserId });
       setTargetUserId(nextTargetUserId);
       setInitialized(true);
@@ -158,7 +162,7 @@ export function DelegatedSalaryWorkspace({
       setRecords(result.records);
       setDeduction(result.deduction);
       setRules(result.rules);
-      setUsers(userResult.users.filter((user) => (selfMode ? user.id === currentUserId : user.id !== currentUserId)));
+      setAvailableUsers(userResult.users);
       setDepartments(optionResult.departments);
       setWorkManagers(optionResult.workManagers);
       if (!quiet) {
@@ -175,7 +179,7 @@ export function DelegatedSalaryWorkspace({
     } finally {
       if (!quiet) setBusy(false);
     }
-  }, [fetchTargetData, currentUserId, selfMode, setNotice]);
+  }, [fetchTargetData, setNotice]);
 
   useEffect(() => {
     const selection = selectionRef.current;
@@ -240,7 +244,7 @@ export function DelegatedSalaryWorkspace({
       setEditing(null);
       if (!await refreshTarget(true, selection.revision)) return;
       setNoticeTone('success');
-      setNotice(submit ? '已为该员工提交这条记录。' : '已保存为未提交记录。');
+      setNotice(submit ? '已提交这条记录。' : '已保存为未提交记录。');
     } catch (error) {
       if (isSelectionCurrent(selection.revision)) {
         setNoticeTone('error');
@@ -302,6 +306,7 @@ export function DelegatedSalaryWorkspace({
   return <section className="content-card delegated-workspace">
     {mode === 'single' ? <SingleWorkspace
       key={selectionRevision}
+      currentUserId={currentUserId}
       deduction={deduction}
       onDeductionRefresh={async () => {
         if (!await refreshTarget(true, selectionRevision)) {
@@ -369,6 +374,7 @@ export function DelegatedSalaryWorkspace({
 }
 
 function SingleWorkspace({
+  currentUserId,
   deduction,
   onDeductionRefresh,
   month,
@@ -389,6 +395,7 @@ function SingleWorkspace({
   onDelete,
   onReopen,
 }: {
+  currentUserId: string;
   deduction: MonthlyDeduction | null | undefined;
   onDeductionRefresh: () => Promise<void>;
   month: string;
@@ -410,6 +417,7 @@ function SingleWorkspace({
   onReopen: (record: SalaryRecord) => void;
 }) {
   const [adjusting, setAdjusting] = useState(false);
+  const isSelf = targetUserId === currentUserId;
   const summary = summarize(records, deduction);
   const drafts = records.filter((record) => record.status === 1);
   const pending = records.filter((record) => record.status === 2);
@@ -417,9 +425,9 @@ function SingleWorkspace({
   const rejected = records.filter((record) => record.status === 4);
   return <>
     <div className="content-card__heading salary-workspace__heading">
-      <div><h2 className="workspace-panel-title">他人单条申报</h2></div>
+      <div><h2 className="workspace-panel-title">{isSelf ? '本人单条申报' : '他人单条申报'}</h2></div>
       <div className="heading-actions">
-        <TargetPicker users={users} value={targetUserId} onChange={setTargetUserId} disabled={busy} />
+        <TargetPicker users={users} currentUserId={currentUserId} value={targetUserId} onChange={setTargetUserId} disabled={busy} />
         <label className="month-picker"><span>申报月份</span><input type="month" value={month} disabled={busy} onBlur={(event) => { event.currentTarget.value = month; }} onChange={(event) => { const next = event.target.value || defaultPayrollMonth(); event.target.value = month; setMonth(next); }} /></label>
         <button type="button" className="secondary-button button-with-icon" disabled={busy || !targetUserId} onClick={onRefresh}><RefreshCw size={15} />刷新</button>
         <button type="button" className="secondary-button" disabled={busy || !target || target.status !== 'active' || deduction === undefined}
@@ -432,7 +440,7 @@ function SingleWorkspace({
       message={target.status !== 'active' ? '该账号已停用，只能查看历史记录。' : '该员工的收款资料尚未完成，可保存草稿，暂不能提交审核。'}
     />}
     <StatusMessage message={notice} tone={noticeTone} eventId={noticeRevision} />
-    {adjusting && target && deduction !== undefined && <DeductionDialog target={target} month={month} deduction={deduction}
+    {adjusting && target && deduction !== undefined && <DeductionDialog target={target} isSelf={isSelf} month={month} deduction={deduction}
       records={records} onClose={() => setAdjusting(false)} onRefresh={onDeductionRefresh} />}
     <DeductionSummary deduction={deduction} records={records} />
     <div className="summary-grid summary-grid--five">
@@ -444,12 +452,12 @@ function SingleWorkspace({
     </div>
     <section className="salary-draft-section">
       <div className="salary-record-section__heading"><div><h2>未提交记录</h2></div><span>{drafts.length} 条</span></div>
-      <SalaryTable records={drafts} onEdit={onEdit} onCopy={onCopy} onDelete={onDelete} emptyMessage="本月没有未提交记录。" />
+      <SalaryTable records={drafts} onEdit={onEdit} onCopy={onCopy} onDelete={onDelete} lockSystemRecords={isSelf} emptyMessage="本月没有未提交记录。" />
     </section>
     <div className="salary-status-sections">
-      <SalaryStatusSection tone="pending" title="待审核" records={pending} onCopy={onCopy} onReopen={onReopen} />
-      <SalaryStatusSection tone="rejected" title="已驳回" records={rejected} onCopy={onCopy} onReopen={onReopen} />
-      <SalaryStatusSection tone="approved" title="已通过" deduction={deduction} records={approved} onCopy={onCopy} />
+      <SalaryStatusSection tone="pending" title="待审核" records={pending} onCopy={onCopy} onReopen={onReopen} lockSystemRecords={isSelf} />
+      <SalaryStatusSection tone="rejected" title="已驳回" records={rejected} onCopy={onCopy} onReopen={onReopen} lockSystemRecords={isSelf} />
+      <SalaryStatusSection tone="approved" title="已通过" deduction={deduction} records={approved} onCopy={onCopy} lockSystemRecords={isSelf} />
     </div>
   </>;
 }
@@ -666,7 +674,7 @@ function BatchWorkspace({
       <div><h2 className="workspace-panel-title">{targetUserId === currentUserId ? '本人批量申报' : '他人多条申报'}</h2></div>
       <div className="heading-actions">
         <button type="button" className="secondary-button button-with-icon" disabled={busy} onClick={() => void refreshTarget()}><RefreshCw size={15} />刷新</button>
-        <TargetPicker users={users} value={targetUserId} onChange={setTargetUserId} disabled={busy} />
+        <TargetPicker users={users} currentUserId={currentUserId} value={targetUserId} onChange={setTargetUserId} disabled={busy} />
         <label className="month-picker"><span>申报月份</span><input type="month" value={month} disabled={busy} onBlur={(event) => { event.currentTarget.value = month; }} onChange={(event) => { const next = event.target.value || defaultPayrollMonth(); event.target.value = month; setMonth(next); }} /></label>
       </div>
     </div>
@@ -815,12 +823,12 @@ function BatchWorkspace({
   </>;
 }
 
-function TargetPicker({ users, value, onChange, disabled = false }: { users: ManagedUser[]; value: string; onChange: (value: string) => void; disabled?: boolean }) {
+function TargetPicker({ users, currentUserId, value, onChange, disabled = false }: { users: ManagedUser[]; currentUserId: string; value: string; onChange: (value: string) => void; disabled?: boolean }) {
   return <label className="target-picker"><span>申报对象</span><select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
     <option value="">请选择</option>
     {users.map((user) => {
       const duplicate = users.some((item) => item.id !== user.id && item.displayName === user.displayName);
-      return <option key={user.id} value={user.id}>{user.displayName}{duplicate ? `（${user.email}）` : ''}{user.status === 'disabled' ? '（已停用）' : ''}</option>;
+      return <option key={user.id} value={user.id}>{user.displayName}{user.id === currentUserId ? '（本人）' : duplicate ? `（${user.email}）` : ''}{user.status === 'disabled' ? '（已停用）' : ''}</option>;
     })}
   </select></label>;
 }

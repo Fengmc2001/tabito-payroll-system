@@ -656,7 +656,6 @@ export async function setMonthlyDeduction(actor: SessionActor, input: unknown): 
   const fields = input as Record<string, unknown>;
   const userId = cleanStringStrict(fields.userId, 120, '员工账号');
   if (!userId) throw new ApiError(400, '请选择员工。');
-  if (userId === actor.userId) throw new ApiError(403, '不能为自己设置控除。');
   const month = requireMonth(fields.month);
   const currency = sanitizeCurrency(fields.currency);
   const { amount, expectedUpdatedAt } = fields;
@@ -744,6 +743,19 @@ export async function getSalaryRecord(userId: string, id: string) {
   return recordFromRow(row);
 }
 
+async function sanitizeSalaryDraft(db: D1Database, userId: string, input: SalaryRecord, existing: SalaryRecord | null, isSelf: boolean) {
+  if (isSelf && platformSubsidyLockedForOwner(existing)) throw new ApiError(403, PLATFORM_SUBSIDY_LOCKED_MESSAGE);
+  if (existing && existing.status !== 1) throw new ApiError(409, '已提交的工资记录不可修改。');
+  if (existing && input.updatedAt !== existing.updatedAt) {
+    throw new ApiError(409, '该记录已经发生变化，请刷新后重试。');
+  }
+  const sanitized = await sanitizeSalaryRecord(db, userId, input, existing);
+  if (isSelf && existing && lessonForecastFieldsLockedForOwner(existing) && lessonForecastLockedFieldsChanged(existing, sanitized)) {
+    throw new ApiError(403, LESSON_FORECAST_LOCKED_MESSAGE);
+  }
+  return sanitized;
+}
+
 export async function saveSalaryRecord(userId: string, input: SalaryRecord) {
   if (!input || typeof input !== 'object' || input.userId !== userId) {
     throw new ApiError(400, '工资记录归属无效。');
@@ -756,16 +768,7 @@ export async function saveSalaryRecord(userId: string, input: SalaryRecord) {
     .first<RecordRow>();
   if (anyOwner && anyOwner.user_id !== userId) throw new ApiError(403, '没有操作该工资记录的权限。');
   const existing = anyOwner ? recordFromRow(anyOwner) : null;
-  if (platformSubsidyLockedForOwner(existing)) throw new ApiError(403, PLATFORM_SUBSIDY_LOCKED_MESSAGE);
-  if (existing && existing.status !== 1) throw new ApiError(409, '已提交的工资记录不可修改。');
-  if (existing && input.updatedAt !== existing.updatedAt) {
-    throw new ApiError(409, '该记录已经发生变化，请刷新后重试。');
-  }
-
-  const sanitized = await sanitizeSalaryRecord(db, userId, input, existing);
-  if (existing && lessonForecastFieldsLockedForOwner(existing) && lessonForecastLockedFieldsChanged(existing, sanitized)) {
-    throw new ApiError(403, LESSON_FORECAST_LOCKED_MESSAGE);
-  }
+  const sanitized = await sanitizeSalaryDraft(db, userId, input, existing, true);
   const record: SalaryRecord = {
     ...sanitized,
     createdByUserId: existing?.createdByUserId || userId,
@@ -917,7 +920,7 @@ export async function saveProxySalaryRecord(
   submit: boolean,
 ) {
   requireRole(actor, ['admin']);
-  if (actor.userId === targetUserId) throw new ApiError(400, '请在“本人申报”中处理自己的工资。');
+  const isSelf = actor.userId === targetUserId;
   if (!input || typeof input !== 'object' || input.userId !== targetUserId) {
     throw new ApiError(400, '工资记录归属无效。');
   }
@@ -929,13 +932,8 @@ export async function saveProxySalaryRecord(
     .first<RecordRow>();
   if (anyOwner && anyOwner.user_id !== targetUserId) throw new ApiError(403, '没有操作该工资记录的权限。');
   const existing = anyOwner ? recordFromRow(anyOwner) : null;
-  if (existing && existing.status !== 1) throw new ApiError(409, '已提交的工资记录不可修改。');
-  if (existing && input.updatedAt !== existing.updatedAt) {
-    throw new ApiError(409, '该记录已经发生变化，请刷新后重试。');
-  }
-
+  const sanitized = await sanitizeSalaryDraft(db, targetUserId, input, existing, isSelf);
   const actorName = await actorDisplayName(db, actor);
-  const sanitized = await sanitizeSalaryRecord(db, targetUserId, input, existing);
   const now = sanitized.updatedAt;
   const record: SalaryRecord = {
     ...sanitized,
@@ -944,7 +942,7 @@ export async function saveProxySalaryRecord(
     createdByName: existing?.createdByName || actorName,
     submittedByUserId: submit ? actor.userId : existing?.submittedByUserId || '',
     submittedByName: submit ? actorName : existing?.submittedByName || '',
-    source: existing?.source ?? 'proxy-single',
+    source: existing?.source ?? (isSelf ? 'self' : 'proxy-single'),
     updatedAt: now,
   };
   const serialized = JSON.stringify(record);
@@ -955,6 +953,9 @@ export async function saveProxySalaryRecord(
     submitted: submit,
   };
   const auditId = newId('audit');
+  const auditAction = isSelf
+    ? (submit ? 'salary.submit' : existing ? 'salary.update' : 'salary.create')
+    : (submit ? 'salary.proxy_submit' : existing ? 'salary.proxy_update' : 'salary.proxy_create');
   if (existing) {
     const statements = [db.prepare(`UPDATE payroll_salary_records SET status = ?, work_date = ?, final_salary = ?, currency = ?,
       data_json = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 1 AND updated_at = ?
@@ -967,7 +968,7 @@ export async function saveProxySalaryRecord(
       db,
       auditId,
       actor.userId,
-      submit ? 'salary.proxy_submit' : 'salary.proxy_update',
+      auditAction,
       record.id,
       auditDetail,
       now,
@@ -989,7 +990,7 @@ export async function saveProxySalaryRecord(
       db,
       auditId,
       actor.userId,
-      submit ? 'salary.proxy_submit' : 'salary.proxy_create',
+      auditAction,
       record.id,
       auditDetail,
       now,
@@ -1009,6 +1010,7 @@ export async function deleteProxySalaryRecord(
   expectedUpdatedAt?: string,
 ) {
   requireRole(actor, ['admin']);
+  if (actor.userId === targetUserId) return deleteSalaryRecord(targetUserId, id, expectedUpdatedAt);
   const db = await database();
   await requireTargetUser(db, targetUserId, false);
   const existing = await salaryRecordForOwner(db, targetUserId, id);

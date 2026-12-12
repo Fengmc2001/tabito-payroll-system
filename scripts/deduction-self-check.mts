@@ -73,7 +73,9 @@ try {
   equal((await patch()).status, 503, 'unmigrated database refuses writes');
   migrations.filter(name => name >= '0010').forEach(migrate);
   for (const actor of [teacher, reviewer]) equal((await patch({}, actor)).status, 403, 'only administrators can edit');
-  equal((await patch({ userId: admin.userId })).status, 403, 'no self adjustment');
+  for (const actor of [teacher, reviewer]) {
+    equal((await patch({ userId: actor.userId }, actor)).status, 403, 'only administrators can adjust their own pay');
+  }
   equal((await patch({ userId: 'user-not-found' })).status, 404, 'target must exist');
   db.prepare("UPDATE payroll_users SET status = 'disabled' WHERE id = ?").run(other.userId);
   equal((await patch({ userId: other.userId })).status, 409, 'disabled accounts remain read-only');
@@ -169,6 +171,28 @@ try {
   equal(snapshot(), originals, 'independent edits preserve every salary field and version');
   await store.voidSalaryRecord(admin, additional.id, additional.updatedAt, '测试作废', true);
   equal((await sheet()).approvedAmounts, { JPY: 0, CNY: 500 }, 'voiding a claim never makes pay negative');
+
+  const self = { userId: admin.userId, amount: 1500, reason: '本人年金' };
+  const selfSummary = async () => (await store.getStaffTransferSheet(admin, month, 'all')).find(r => r.user.id === admin.userId)!;
+  equal((await patch({ ...self, reason: ' ' })).status, 400, 'self deduction still requires a reason');
+  const own = await updated(await patch(self));
+  equal((await store.getAccount(admin.userId)).monthlyDeductions, [own], 'the administrator can preset a personal deduction');
+  equal((await selfSummary()).deduction, own, 'personal adjustment appears before any wages');
+  equal((await patch(self)).status, 409, 'self adjustment respects the saved version');
+  const ownClaim = await submit(admin, 15000);
+  equal([ownClaim.source, ownClaim.createdByUserId, ownClaim.submittedByUserId, ownClaim.status],
+    ['self', admin.userId, admin.userId, 2], 'self filing from the picker still needs review and identifies its owner');
+  await approve(ownClaim);
+  equal((await selfSummary()).approvedAmounts, { JPY: 13500, CNY: 0 }, 'admin payout subtracts the personal deduction once');
+  const ownEdit = await updated(await patch({ ...self, amount: 1000, expectedUpdatedAt: own.updatedAt }));
+  equal((await selfSummary()).approvedAmounts, { JPY: 14000, CNY: 0 }, 'admin edit replaces the original amount');
+  equal((await sheet()).approvedAmounts, { JPY: 0, CNY: 500 }, 'another employee is unaffected');
+  await updated(await patch({ ...self, amount: 0, expectedUpdatedAt: ownEdit.updatedAt, reason: '已另行缴纳' }));
+  equal((await selfSummary()).approvedAmounts, { JPY: 15000, CNY: 0 }, 'admin removal restores original payout');
+  equal((await store.getAccount(admin.userId)).monthlyDeductions, [], 'cancelled self deduction stays hidden');
+  const ownLogs = (await store.listAuditLogs(admin)).filter(log => log.targetType === 'monthly_deduction' && log.detail.subjectUserId === admin.userId);
+  equal(ownLogs.map(log => [log.actorUserId, log.detail.amount]),
+    [[admin.userId, 0], [admin.userId, 1000], [admin.userId, 1500]], 'self adjustments keep the actor and subject in the audit history');
   console.log(`Monthly deduction self-check passed: ${checks} checks`);
 } finally {
   db.close();
