@@ -157,10 +157,17 @@ try {
     await geometry(page, `${width} salary after closing all details`, width);
     if (engine !== 'webkit') {
       const cdp = await context.newCDPSession(page);
-      await cdp.send('Input.synthesizePinchGesture', {x: Math.floor(width / 2), y: 350, scaleFactor: 1.7, gestureSourceType: 'touch'});
-      equal(await page.evaluate(() => visualViewport.scale > 1.2), true, 'mobile pinch actually zooms in');
+      // Chromium can acknowledge a gesture before the compositor publishes the new viewport.
+      await page.waitForFunction(() => !document.querySelector('.record-detail-modal') && document.body.style.overflow !== 'hidden');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await cdp.send('Input.synthesizePinchGesture', {
+        x: Math.floor(width / 2), y: Math.floor(height / 2), scaleFactor: 1.7, relativeSpeed: 400, gestureSourceType: 'touch',
+      });
+      await page.waitForFunction(() => visualViewport.scale > 1.2, undefined, {timeout: 5000});
+      equal(await page.evaluate(() => visualViewport.scale > 1.2), true, `${width}: mobile pinch actually zooms in`);
       await page.locator('.salary-table-wrap').first().evaluate(element => {element.scrollLeft = element.scrollWidth;});
       await cdp.send('Emulation.setPageScaleFactor', {pageScaleFactor: 1});
+      await page.waitForFunction(() => Math.abs(visualViewport.scale - 1) < 0.01);
       await geometry(page, `${width} zoom-scroll-reset`, width); await cdp.detach();
     }
     await page.setViewportSize({width: 844, height: 390}); await geometry(page, 'landscape', 844);
