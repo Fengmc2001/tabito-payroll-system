@@ -454,6 +454,27 @@ export async function requireSession(
   };
 }
 
+// Only an explicit request from a visible month picker consumes a reminder. Account
+// refreshes and sign-ins on other devices must leave this marker untouched.
+export async function claimPayrollMonthHint(actor: SessionActor, requestedMonth: unknown) {
+  const requested = requireMonth(requestedMonth);
+  const db = await database();
+  const tokenHash = await sessionTokenHash(actor.token);
+  const now = new Date();
+  const month = dateInJapan(now).slice(0, 7);
+  if (requested !== month || defaultPayrollMonth(now) !== month) return { show: false, month };
+
+  // A single conditional upsert chooses one tab or device. YYYY-MM sorts
+  // chronologically, so a delayed request cannot move the marker backwards.
+  const result = await db.prepare(`INSERT INTO payroll_settings (key, value, updated_by, updated_at)
+    SELECT ?, ?, u.id, ? FROM payroll_sessions s JOIN payroll_users u ON u.id = s.user_id
+    WHERE s.token = ? AND s.user_id = ? AND s.expires_at > ? AND u.status = 'active'
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    WHERE payroll_settings.value < excluded.value`)
+    .bind(`payroll_month_hint:${actor.userId}`, month, now.toISOString(), tokenHash, actor.userId, now.getTime()).run();
+  return { show: result.meta.changes === 1, month };
+}
+
 export async function getAccount(userId: string) {
   const user = await getUserById(userId);
   if (!user) throw new ApiError(404, '未找到用户。');

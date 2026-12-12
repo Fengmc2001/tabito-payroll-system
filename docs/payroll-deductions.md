@@ -8,6 +8,8 @@
 
 ## 老师
 
+按日本时间，每月 1 至 3 日默认展示上月，4 日起切换至本月。切换后首次进入首页或本人申报页时，「申报月份」旁会提示可以查看往期工资。点击任意位置或等待 9 秒即可收起。同一账号每月只提示一次。在首页选择月份可直接打开该月的本人申报页。
+
 「工资申报」和「往期工资一览」按所选月份优先显示已设置的控除和理由。未设置时不显示这一栏。申报明细保留原金额，可左右滑动查看工作内容和备注，长文本可展开。手机上先选小时，再点完整时刻即可收起选择器。点取消或背景保留原值。
 
 ## 实发计算
@@ -26,7 +28,10 @@
 
 ```sh
 node --import tsx scripts/deduction-self-check.mts
+node --import tsx scripts/payroll-month-hint-self-check.mts
 NEXT_PUBLIC_BASE_PATH=/payroll npm run build:standalone
 PAYROLL_TEST_ENGINE=chromium node --import tsx scripts/deduction-browser-self-check.mjs
 PAYROLL_TEST_ENGINE=webkit node --import tsx scripts/deduction-browser-self-check.mjs
+PAYROLL_TEST_ENGINE=chromium node --import tsx scripts/payroll-month-hint-browser-self-check.mjs
+PAYROLL_TEST_ENGINE=webkit node --import tsx scripts/payroll-month-hint-browser-self-check.mjs
 ```

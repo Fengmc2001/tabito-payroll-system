@@ -434,6 +434,11 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 .review-system-tag { display: block; margin-top: 2px; color: var(--xly-muted); font-size: 12px; white-space: nowrap; }
 
 .landing-card__intro {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
   padding: 42px 42px 33px;
   background: linear-gradient(119deg, #f3f6fd, #fff);
 }
@@ -628,6 +633,35 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 .history-workspace__heading { margin-bottom: 25px; }
 .month-picker { display: grid; gap: 5px; color: #596783; font-size: 12px; font-weight: 700; }
 .month-picker input { width: 150px; min-height: 38px; }
+.payroll-month-field { position: relative; min-width: 0; }
+.payroll-month-hint {
+  position: absolute;
+  z-index: 18;
+  top: calc(100% + 10px);
+  width: min(265px, calc(100vw - 60px));
+  border-radius: 9px;
+  padding: 12px 15px;
+  color: #ecf1ff;
+  background: var(--xly-navy);
+  box-shadow: 0 5px 18px #14254a26;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.payroll-month-hint strong { display: block; color: white; font-size: 14px; margin-bottom: 2px; }
+.payroll-month-hint::before {
+  position: absolute;
+  content: '';
+  left: var(--tip-arrow);
+  top: -5px;
+  height: 10px;
+  width: 10px;
+  transform: translateX(-50%) rotate(45deg);
+  background: inherit;
+}
+.payroll-month-hint.is-above { top: auto; bottom: calc(100% + 10px); }
+.payroll-month-hint.is-above::before { top: auto; bottom: -5px; }
+.payroll-month-hint.is-beside { top: 50%; transform: translateY(-50%); }
+.payroll-month-hint.is-beside::before { top: calc(50% + 5px); left: 100%; }
 .history-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .history-item { min-width: 0; overflow-wrap: anywhere; border: 1px solid var(--xly-border); border-radius: 7px; padding: 20px; }
 .history-item__topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }

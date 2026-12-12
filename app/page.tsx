@@ -23,6 +23,7 @@ import { AuditWorkspace } from './components/AuditWorkspace';
 import { EmployeeWorkspace } from './components/EmployeeWorkspace';
 import { ProfileEditor } from './components/ProfileEditor';
 import { PayrollWorkspace } from './components/PayrollWorkspace';
+import { PayrollMonthPicker } from './components/PayrollMonthPicker';
 import { PlatformSubsidyPanel } from './components/PlatformSubsidyPanel';
 import { ReviewWorkspace } from './components/ReviewWorkspace';
 import { SalaryHistory } from './components/SalaryWorkspace';
@@ -35,6 +36,7 @@ import {
   APP_TITLE,
   accountFeatures,
   accountCanReview,
+  defaultPayrollMonth,
   BOOTSTRAP_ADMIN_EMAIL,
   AppRoute,
   Profile,
@@ -76,6 +78,7 @@ export default function HomePage() {
   const [systemMessage, setSystemMessage] = useState('');
   const [profileGateMessage, setProfileGateMessage] = useState('');
   const [viewRevision, setViewRevision] = useState(0);
+  const [requestedMonth, setRequestedMonth] = useState<{ userId: string; month: string }>();
 
   const refreshAccount = useCallback(async () => {
     const { account } = await apiRequest<{ account: StoredAccount }>('/api/users');
@@ -85,7 +88,11 @@ export default function HomePage() {
 
   useEffect(() => {
     let cancelled = false;
-    const restoreRoute = () => setRoute(readRoute());
+    const restoreRoute = () => {
+      const next = readRoute();
+      if (next !== '/pay/salary') setRequestedMonth(undefined);
+      setRoute(next);
+    };
     restoreRoute();
     window.addEventListener('hashchange', restoreRoute);
     // 从旅人平台一键进入 that did not go through comes back as ?platform=<code>: say why once, then drop the code.
@@ -306,13 +313,14 @@ export default function HomePage() {
     return result.file.key;
   };
 
-  const navigateWithinApp = async (nextRoute: AppRoute) => {
+  const navigateWithinApp = async (nextRoute: AppRoute, month?: string) => {
     if (!await confirmPageLeave()) return;
     if (activeAccount && (isPayrollRoute(nextRoute) || nextRoute === '/pay/history') && !profileIsReady(activeAccount.profile)) {
       setProfileGateMessage(`工资功能尚未解锁。请先补全：${profileMissingRequirements(activeAccount.profile).join('、')}。`);
     } else if (!['/profile/setting', '/profile/first-setting'].includes(nextRoute)) {
       setProfileGateMessage('');
     }
+    setRequestedMonth(month && activeAccount ? { month, userId: activeAccount.id } : undefined);
     navigate(nextRoute);
     setViewRevision((current) => current + 1);
     if (activeAccount) void refreshAccount().catch((error) => setSystemMessage(errorMessage(error)));
@@ -331,6 +339,7 @@ export default function HomePage() {
   ) : isPayrollRoute(route) ? (
     <PayrollWorkspace
       currentUserId={activeAccount.id}
+      initialMonth={requestedMonth?.userId === activeAccount.id ? requestedMonth.month : undefined}
       role={activeAccount.role}
       mode={route === '/pay/salary/self-batch' ? 'self-batch' : route === '/pay/salary/single' ? 'single' : route === '/pay/salary/batch' ? 'batch' : 'self'}
       records={activeAccount.salaryRecords}
@@ -354,7 +363,7 @@ export default function HomePage() {
   ) : route === '/audit/overview' && accountFeatures(activeAccount).audit ? (
     <AuditWorkspace />
   ) : (
-    <LandingPage account={activeAccount} onNavigate={navigateWithinApp} />
+    <LandingPage account={activeAccount} onNavigate={navigateWithinApp} ready={route === '/'} />
   );
 
   return (
@@ -362,7 +371,7 @@ export default function HomePage() {
       {systemMessage && <StatusMessage message={systemMessage} tone="error" />}
       {profileGateMessage && <StatusMessage message={profileGateMessage} tone="error" />}
       <NavigationPromptHost />
-      <div className="route-view" key={`${route}-${viewRevision}-${activeAccount.role}-${JSON.stringify(activeAccount.access)}`}>{content}</div>
+      <div className="route-view" key={`${activeAccount.id}-${route}-${viewRevision}-${activeAccount.role}-${JSON.stringify(activeAccount.access)}`}>{content}</div>
     </AppShell>
   );
 }
@@ -579,7 +588,9 @@ function AppShell({
   );
 }
 
-function LandingPage({ account, onNavigate }: { account: StoredAccount; onNavigate: (route: AppRoute) => void }) {
+function LandingPage({ account, onNavigate, ready }: {
+  account: StoredAccount; onNavigate: (route: AppRoute, month?: string) => void; ready: boolean;
+}) {
   const name = `${account.profile.lastNameCn}${account.profile.firstNameCn}` || '员工';
   const actions: Array<{ label: string; description: string; route: AppRoute; number: string; icon: LucideIcon }> = [
     { number: '01', label: '个人&账户信息', description: '填写个人与收款资料', route: '/profile/setting', icon: UserRound },
@@ -602,8 +613,12 @@ function LandingPage({ account, onNavigate }: { account: StoredAccount; onNaviga
   return (<>
     <section className="content-card landing-card">
       <div className="landing-card__intro">
-        <p className="eyebrow">工资申报</p>
-        <h1>{name}，欢迎回来</h1>
+        <div>
+          <p className="eyebrow">工资申报</p>
+          <h1>{name}，欢迎回来</h1>
+        </div>
+        {ready && profileIsReady(account.profile) && <PayrollMonthPicker userId={account.id} month={defaultPayrollMonth()}
+          onChange={month => onNavigate('/pay/salary', month)} />}
       </div>
       <div className="landing-actions">
         {actions.map((action) => {

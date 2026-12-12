@@ -8,6 +8,7 @@ export type PayrollMode = 'self' | 'single' | 'batch' | 'self-batch';
 
 export function PayrollWorkspace({
   currentUserId,
+  initialMonth,
   role,
   mode,
   records,
@@ -19,6 +20,7 @@ export function PayrollWorkspace({
   onUpload,
 }: {
   currentUserId: string;
+  initialMonth?: string;
   role: AccountRole;
   mode: PayrollMode;
   records: SalaryRecord[];
@@ -34,6 +36,7 @@ export function PayrollWorkspace({
   if (!privileged || mode === 'self') {
     return <SalaryWorkspace
       userId={currentUserId}
+      initialMonth={initialMonth}
       records={records}
       monthlyDeductions={monthlyDeductions}
       onSave={onSave}

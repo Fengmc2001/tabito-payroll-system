@@ -6,6 +6,7 @@ import { NumberInput, TravelFields } from './PayrollInputs';
 import { DateInput } from './DateInput';
 import { TimeInput } from './TimeInput';
 import { PayrollReminder } from './PayrollReminder';
+import { PayrollMonthPicker } from './PayrollMonthPicker';
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { FileNameInput, Field, FormSection, StatusMessage, invalidFormControlMessage } from './form-controls';
 import { useFeedback, useModalFocus, useUnsavedChanges, useUploadTracker } from './interaction-guards';
@@ -55,6 +56,7 @@ export const REST_OPTIONS = Array.from({ length: 289 }, (_, index) => {
 
 export function SalaryWorkspace({
   userId,
+  initialMonth,
   records,
   monthlyDeductions,
   onSave,
@@ -65,6 +67,7 @@ export function SalaryWorkspace({
   embedded = false,
 }: {
   userId: string;
+  initialMonth?: string;
   records: SalaryRecord[];
   monthlyDeductions?: MonthlyDeduction[];
   onSave: (record: SalaryRecord) => Promise<void>;
@@ -75,7 +78,7 @@ export function SalaryWorkspace({
   embedded?: boolean;
 }) {
   const naturalMonth = defaultPayrollMonth();
-  const [month, setMonth] = useState(naturalMonth);
+  const [month, setMonth] = useState(initialMonth ?? naturalMonth);
   const [editing, setEditing] = useState<SalaryRecord | null>(null);
   const [notice, setNotice, noticeRevision] = useFeedback();
   const [noticeTone, setNoticeTone] = useState<'success' | 'error' | 'info'>('info');
@@ -194,7 +197,7 @@ export function SalaryWorkspace({
           {embedded ? <h2 className="workspace-panel-title">本人申报</h2> : <h1>本期工资申报</h1>}
         </div>
         <div className="heading-actions">
-          <label className="month-picker"><span>申报月份</span><input type="month" value={month} onChange={(event) => setMonth(monthIsValid(event.target.value) ? event.target.value : naturalMonth)} /></label>
+          <PayrollMonthPicker userId={userId} month={month} onChange={setMonth} />
           <button type="button" className="secondary-button" disabled={busy} onClick={refresh}>刷新状态</button>
           <button type="button" className="secondary-button" disabled={busy} onClick={openNewRecord}>+ 新建工资记录</button>
           <button type="button" className="primary-button" disabled={busy} onClick={apply}>{busy ? '处理中…' : '提交本期记录'}</button>
