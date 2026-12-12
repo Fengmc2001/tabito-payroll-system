@@ -76,6 +76,8 @@ export type Profile = {
 };
 
 export type SalaryRecord = {
+  // finalSalary is the original claim. Only an administrator can adjust an approved payout.
+  deduction?: { amount: number; reason: string };
   forecastBasis?: LessonForecastBasis;
   includeTravel?: boolean;
   includeSubsidies?: boolean;
@@ -282,6 +284,7 @@ export type MonthlyPayrollSummary = {
   submittedAmounts: CurrencyAmounts;
   pendingAmounts: CurrencyAmounts;
   approvedAmounts: CurrencyAmounts;
+  deductionAmounts: CurrencyAmounts;
   rejectedAmounts: CurrencyAmounts;
 };
 
@@ -289,6 +292,7 @@ export type EmployeeSummary = ManagedUser & {
   recordCount: number;
   submittedAmounts: CurrencyAmounts;
   approvedAmounts: CurrencyAmounts;
+  deductionAmounts: CurrencyAmounts;
 };
 
 export type EmployeeDetail = {
@@ -321,6 +325,7 @@ export type AuditOverview = {
     recordCount: number;
     submittedAmounts: CurrencyAmounts;
     approvedAmounts: CurrencyAmounts;
+    deductionAmounts: CurrencyAmounts;
   }>;
   recentLogs: AuditLogItem[];
   employees: EmployeeSummary[];
@@ -577,6 +582,14 @@ export function recalculateRecord(record: SalaryRecord): SalaryRecord {
   };
 }
 
+export function deductionAmount(record: SalaryRecord) {
+  return record.status === 3 ? record.deduction?.amount ?? 0 : 0;
+}
+
+export function netSalary(record: SalaryRecord) {
+  return record.finalSalary - deductionAmount(record);
+}
+
 export function sumWorkTime(records: SalaryRecord[]) {
   let workMinutes = 0;
   let restMinutes = 0;
@@ -705,6 +718,7 @@ export function cloneAsDraft(record: SalaryRecord, userId: string) {
   const timestamp = new Date().toISOString();
   return recalculateRecord({
     ...record,
+    deduction: undefined,
     includeTravel: false,
     includeSubsidies: false,
     voidedAt: undefined,

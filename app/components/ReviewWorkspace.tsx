@@ -12,9 +12,11 @@ import {
   AuditLogItem,
   CurrencyAmounts,
   ReviewSalaryItem,
+  SalaryRecord,
   SalaryStatus,
   defaultPayrollMonth,
   emptyCurrencyAmounts,
+  netSalary,
 } from '../lib/payroll';
 import { AuditTrailPanel, CurrencyAmountsView } from './payroll-ui';
 import { StatusMessage } from './form-controls';
@@ -156,7 +158,7 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
 
       {!archiveMode && <div className="summary-grid summary-grid--three">
         <ReviewSummary label={`待审核 · ${totals.pending.count} 条`} amounts={totals.pending.amounts} tone="pending" />
-        <ReviewSummary label={`已通过 · ${totals.approved.count} 条`} amounts={totals.approved.amounts} tone="approved" />
+        <ReviewSummary label={`已通过实发 · ${totals.approved.count} 条`} amounts={totals.approved.amounts} records={totals.approved.records} tone="approved" />
         <ReviewSummary label={`已驳回 · ${totals.rejected.count} 条`} amounts={totals.rejected.amounts} tone="rejected" />
       </div>}
 
@@ -189,16 +191,17 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
   );
 }
 
-function ReviewSummary({ label, amounts, tone }: { label: string; amounts: CurrencyAmounts; tone: 'pending' | 'approved' | 'rejected' }) {
-  return <div className={`summary-card summary-card--${tone}`}><span>{label}</span><strong><CurrencyAmountsView amounts={amounts} /></strong></div>;
+function ReviewSummary({ label, amounts, tone, records }: { records?: SalaryRecord[]; label: string; amounts: CurrencyAmounts; tone: 'pending' | 'approved' | 'rejected' }) {
+  return <div className={`summary-card summary-card--${tone}`}><span>{label}</span><strong><CurrencyAmountsView amounts={amounts} records={records} /></strong></div>;
 }
 
 function summarize(items: ReviewSalaryItem[], status: SalaryStatus) {
   const selected = items.filter((item) => item.record.status === status);
   return {
     count: selected.length,
+    records: selected.map(item => item.record),
     amounts: selected.reduce((amounts, item) => {
-      amounts[item.record.currency] += item.record.finalSalary;
+      amounts[item.record.currency] += netSalary(item.record);
       return amounts;
     }, emptyCurrencyAmounts()),
   };

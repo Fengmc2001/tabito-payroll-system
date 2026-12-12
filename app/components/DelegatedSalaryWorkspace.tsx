@@ -410,10 +410,10 @@ function SingleWorkspace({
     />}
     <StatusMessage message={notice} tone={noticeTone} eventId={noticeRevision} />
     <div className="summary-grid summary-grid--five">
-      <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} />} />
+      <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} records={approved} />} />
       <SummaryCard label="未提交" value={<CurrencyAmountsView amounts={summary.draft} />} tone="draft" />
       <SummaryCard label="待审核" value={<CurrencyAmountsView amounts={summary.pending} />} tone="pending" />
-      <SummaryCard label="已通过" value={<CurrencyAmountsView amounts={summary.approved} />} tone="approved" />
+      <SummaryCard label="已通过实发" value={<CurrencyAmountsView amounts={summary.approved} records={approved} />} tone="approved" />
       <SummaryCard label="已驳回" value={<CurrencyAmountsView amounts={summary.rejected} />} tone="rejected" />
     </div>
     <section className="salary-draft-section">

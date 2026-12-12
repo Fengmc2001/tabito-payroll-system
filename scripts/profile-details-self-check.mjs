@@ -31,7 +31,7 @@ const base = process.env.PAYROLL_TEST_BASE_URL;
 if (fixture.base !== base || !['localhost', '127.0.0.1'].includes(new URL(base).hostname)) throw Error('Use the same isolated local permission fixture database.');
 async function req(path, actor, method = 'GET', body, expected = 200) {
   if (method === 'PATCH' && path === `/api/users/${actor?.id}`) body = { ...body, expectedProfileVersion: actor.profileVersion };
-  const response = await fetch(base + path, { method, headers: { origin: base,
+  const response = await fetch(base + path, { method, headers: { origin: new URL(base).origin,
     ...(actor?.cookie ? { cookie: actor.cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined });
   const data = await response.json();

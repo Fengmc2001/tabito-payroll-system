@@ -20,7 +20,7 @@ const equal = (a, b, label) => {assert.deepEqual(a, b, label); checks++;};
 const month = '2032-10';
 const [adminActor,,,employeeActor] = fixture.accounts;
 async function api(context, path, method = 'GET', data, expected = 200) {
-  const response = await context.request.fetch(base + path, {method, headers: {origin: base}, ...(data === undefined ? {} : {data})});
+  const response = await context.request.fetch(base + path, {method, headers: {origin: new URL(base).origin}, ...(data === undefined ? {} : {data})});
   const result = await response.json();
   equal(response.status(), expected, `${method} ${path}: ${JSON.stringify(result)}`);
   return result;
@@ -39,7 +39,7 @@ async function settleValue(locator, value) {
 }
 async function geometry(page, label, width) {
   const result = await page.evaluate(() => ({width: innerWidth, scroll: document.documentElement.scrollWidth, scale: visualViewport?.scale,
-    boxes: [...document.querySelectorAll('.content-card,.salary-draft-section,.salary-record-section,.history-item,.record-detail-modal,.small-modal,.time-input__popover')].filter(e => e.getClientRects().length).map(e => ({name: e.className, left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right}))}));
+    boxes: [...document.querySelectorAll('.content-card,.salary-draft-section,.salary-record-section,.history-item,.record-detail-modal,.small-modal,.time-input__popover,.time-picker')].filter(e => e.getClientRects().length).map(e => ({name: e.className, left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right}))}));
   evidence.push({label, ...result});
   equal(result.width, width, `${label}: viewport does not shrink to fit overflow`);
   equal(result.scroll <= width + 1, true, `${label}: document remains inside viewport`);
@@ -55,16 +55,53 @@ async function chooseMonth(page) {
 }
 async function screenshot(page, name) {await page.screenshot({path: join(output, name + '.png')});}
 async function assertTimePicker(page, button, label, width) {
-  await button.click();
-  const picker = page.getByRole('group', {name: label + '选择', exact: true});
+  const picker = page.getByRole('dialog', {name: label + '选择', exact: true});
+  const choice = name => picker.getByRole('button', {name, exact: true});
+  const previous = await button.textContent();
+  const end = label.startsWith('结束');
+  await button.tap();
   await picker.waitFor();
-  const sizes = await picker.locator('select').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width));
-  equal(sizes.length, 2, 'hour and minute controls both present');
-  equal(sizes.every(size => size >= 70), true, `${label}: time values are readable beside native select arrows`);
+  const dimensions = await picker.evaluate(element => {
+    const {top, bottom, left, right} = element.getBoundingClientRect();
+    const buttons = Array.from(element.querySelectorAll('button'), b => b.getBoundingClientRect());
+    return {
+      centered: Math.abs(left + right - innerWidth) < 2 && Math.abs(top + bottom - innerHeight) < 2,
+      visible: top >= 0 && bottom <= innerHeight && buttons.every(b => b.top >= top && b.bottom <= bottom),
+      tappable: buttons.every(b => b.width >= 43 && b.height >= 43),
+    };
+  });
+  equal(dimensions, {centered: true, visible: true, tappable: true}, label + ' picker placement and touch targets');
+  equal(await choice('24:00').count(), Number(end), 'end of day only offered once on end fields');
+  equal(await picker.getByRole('group', {name: label + '小时'}).getByRole('button').count(), 24, 'all regular hours available');
+  equal(await picker.getByRole('group', {name: label + '时刻'}).getByRole('button').count(), 12, 'all five-minute slots available');
   await geometry(page, label + ' picker', width);
-  await screenshot(page, `${width}-${label}-picker`);
+  await screenshot(page, width + '-' + (await page.locator('.record-modal').isVisible() ? 'record' : 'batch') + '-' + label + '-picker');
+  await choice('09').tap();
   await page.keyboard.press('Escape');
   await picker.waitFor({state: 'hidden'});
+  equal(await button.textContent(), previous, 'Escape leaves the time unchanged');
+  await button.tap();
+  await choice(end ? '18' : '09').tap();
+  const time = end ? '18:00' : '09:35';
+  await choice(time).tap();
+  await picker.waitFor({state: 'hidden'});
+  equal(await button.textContent(), time, 'single tap commits and closes');
+  await button.tap();
+  await choice(time).tap();
+  await picker.waitFor({state: 'hidden'});
+  equal(await button.getAttribute('aria-expanded'), 'false', 'tapping the existing time also closes');
+  equal(await button.evaluate(element => document.activeElement === element), true, 'focus returns to the tapped field');
+  if (end) {
+    await button.tap();
+    await choice('24:00').tap();
+    await picker.waitFor({state: 'hidden'});
+    equal(await button.textContent(), '24:00', 'end-of-day shortcut commits and closes');
+    await button.tap();
+    equal(await choice('24:00').count(), 1, 'reopening midnight has one shortcut');
+    await page.touchscreen.tap(4, 4);
+    await picker.waitFor({state: 'hidden'});
+    equal(await button.textContent(), '24:00', 'outside tap cancels without changing value');
+  }
 }
 try {
   const admin = await login(adminActor);
@@ -74,7 +111,7 @@ try {
   equal(user.account.access.features, {summary: false, employees: false, audit: false}, 'no privileged feature grants');
   const options = await api(user.context, '/api/payroll-options');
   const manager = options.workManagers[0];
-  const fileResponse = await user.context.request.post(base + '/api/uploads', {headers: {origin: base}, multipart: {file: {name: 'mobile-' + randomUUID() + '.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF')}}});
+  const fileResponse = await user.context.request.post(base + '/api/uploads', {headers: {origin: new URL(base).origin}, multipart: {file: {name: 'mobile-' + randomUUID() + '.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF')}}});
   equal(fileResponse.status(), 201, 'isolated attachment fixture');
   const file = (await fileResponse.json()).file.key;
   const created = [];
@@ -91,7 +128,8 @@ try {
   console.log('PASS: ordinary employee fixture with four statuses and long content');
 
   for (const width of [320, 375, 390, 430]) {
-    const {context, page} = await login(employeeActor, width);
+    const height = width === 320 ? 568 : 812;
+    const {context, page} = await login(employeeActor, width, height);
     await goto(page, '/pay/salary', '本期工资申报'); await chooseMonth(page);
     await page.locator('.salary-table-wrap').nth(3).waitFor();
     equal(await page.locator('.app-nav').getByRole('button', {name: '账号权限', exact: true}).count(), 0, 'employee has no admin navigation');
@@ -126,10 +164,15 @@ try {
       await geometry(page, `${width} zoom-scroll-reset`, width); await cdp.detach();
     }
     await page.setViewportSize({width: 844, height: 390}); await geometry(page, 'landscape', 844);
-    await page.setViewportSize({width, height: 812}); await geometry(page, 'portrait after horizontal scroll', width);
+    await page.setViewportSize({width, height}); await geometry(page, 'portrait after horizontal scroll', width);
     await page.getByRole('button', {name: /新建工资记录/}).click();
     await page.locator('.record-modal').waitFor();
     await assertTimePicker(page, page.getByRole('button', {name: '开始时间', exact: true}), '开始时间', width);
+    await assertTimePicker(page, page.getByRole('button', {name: '结束时间', exact: true}), '结束时间', width);
+    const landscape = width === 320 ? {width: 568, height: 320} : {width: 844, height: 390};
+    await page.setViewportSize(landscape);
+    await assertTimePicker(page, page.getByRole('button', {name: '开始时间', exact: true}), '开始时间', landscape.width);
+    await page.setViewportSize({width, height});
     await page.locator('.record-modal').getByRole('button', {name: '取消', exact: true}).click();
 
     await goto(page, '/pay/history', '往期工资一览'); await chooseMonth(page);
@@ -142,6 +185,7 @@ try {
       await geometry(page, `${width} profile ${tab}`, width);
     }
     await goto(page, '/pay/salary/self-batch', '本人批量申报');
+    await assertTimePicker(page, page.getByRole('button', {name: '开始时间', exact: true}), '开始时间', width);
     await page.getByRole('button', {name: '逐日安排', exact: true}).click();
     equal(await field(page, '休息时间').locator('select').evaluate(element => element.getBoundingClientRect().width >= 200), true, 'calendar rest duration has room for its full label');
     equal(await page.locator('.batch-payroll-form .form-section').nth(1).evaluate(element => getComputedStyle(element).paddingTop), '24px', 'fieldset preserves batch section spacing');
@@ -199,7 +243,7 @@ try {
   await settleValue(field(page, '每条餐补').locator('input'), '800');
   await context.close();
   equal(errors, [], 'no browser JavaScript errors');
-  const result = {result: 'PASS', engine, checks, widths: [320, 375, 390, 430], landscape: [844, 390], fixtureMonth: month, base, evidence, screenshots: output};
+  const result = {result: 'PASS', engine, checks, widths: [320, 375, 390, 430], landscape: [[568, 320], [844, 390]], fixtureMonth: month, base, evidence, screenshots: output};
   await writeFile(join(output, 'results.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify({...result, evidence: undefined}));
 } finally {await browser.close();}

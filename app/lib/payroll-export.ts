@@ -1,5 +1,5 @@
 import {strToU8, zipSync} from 'fflate';
-import {STATUS, effectivePayee, formatJapanDateTime, getApplyTypeLabel, getDepartmentLabel, monthIsValid} from './payroll';
+import {STATUS, deductionAmount, netSalary, effectivePayee, formatJapanDateTime, getApplyTypeLabel, getDepartmentLabel, monthIsValid} from './payroll';
 import type {SalaryRecord, TransferSheetRow} from './payroll';
 
 type Cell = string | number;
@@ -25,22 +25,22 @@ export function employeeSheetName(name: string, month: string, used: Set<string>
 export function payrollExportSheets(rows: TransferSheetRow[], month: string): PayrollExportSheet[] {
   if (!monthIsValid(month)) throw new Error('请选择有效月份。');
   const sheets: PayrollExportSheet[] = [{name: '工资总览', overview: true, rows: [
-    [`${month} 工资汇总（已通过金额）`],
-    ['员工姓名', '联系方式', '收款方式', '收款单位', '支店', '收款账号', '账户名', '收款人姓名', '收款人证件号', `${month} 日元 JPY`, `${month} 人民币 CNY`],
+    [`${month} 工资汇总（已通过工资 · 控除后实发）`],
+    ['员工姓名', '联系方式', '收款方式', '收款单位', '支店', '收款账号', '账户名', '收款人姓名', '收款人证件号', `${month} 实发日元 JPY`, `${month} 实发人民币 CNY`],
   ]}];
   const used = new Set(['工资总览']);
   for (const row of rows) {
     const name = row.user.displayName.trim() || row.user.email;
     const records = (row.records ?? []).filter(record => record.workDate.startsWith(month + '-') && [2, 3, 4].includes(record.status))
       .sort((left, right) => left.workDate.localeCompare(right.workDate) || left.id.localeCompare(right.id));
-    const approved = (currency: 'JPY'|'CNY') => records.filter(record => record.status === 3 && record.currency === currency).reduce((sum, record) => sum + record.finalSalary, 0);
+    const approved = (currency: 'JPY'|'CNY') => records.filter(record => record.status === 3 && record.currency === currency).reduce((sum, record) => sum + netSalary(record), 0);
     // Assigned-only reviewers do not receive or export an employee's payment or ID data.
     const p = row.completeProfile ? row.profile : null;
     const payee = p ? effectivePayee(p, name) : null;
     sheets[0].rows.push([name, p?.tel ?? '', p ? paymentMethodLabel(p.bankType) : '', p?.bankName ?? '', p?.bankBranch ?? '', p?.bankAccountNumber ?? '', p?.bankAccountHolder ?? '', payee?.name ?? '', payee?.idNumber ?? '', approved('JPY'), approved('CNY')]);
     sheets.push({name: employeeSheetName(name, month, used), currencyColumn: 1, amountColumn: 2, rows: [
-      [`${name} · ${month} 工资明细`, '', '', '日元 JPY 已通过', approved('JPY'), '人民币 CNY 已通过', approved('CNY')],
-      ['员工姓名', '币种', '申报金额（含补贴）', '状态', '工作日期', '工作内容', '部门', '工作负责人', '指定审核员', '计费方式', '单价', '数量', '开始时间', '结束时间', '计薪工时', '休息时间（小时）', '交通起点', '交通终点', '交通费', '餐补', '杂费', '备注', '审批时间', '审核备注'],
+      [`${name} · ${month} 工资明细`, '', '', '日元 JPY 实发', approved('JPY'), '人民币 CNY 实发', approved('CNY')],
+      ['员工姓名', '币种', '申报金额（含补贴）', '控除金额', '控除理由', '实发金额', '状态', '工作日期', '工作内容', '部门', '工作负责人', '指定审核员', '计费方式', '单价', '数量', '开始时间', '结束时间', '计薪工时', '休息时间（小时）', '交通起点', '交通终点', '交通费', '餐补', '杂费', '备注', '审批时间', '审核备注'],
       ...records.map(record => detailRow(name, record)),
     ]});
   }
@@ -50,7 +50,9 @@ function paymentMethodLabel(value: string) {
   return value === 'jp-bank' ? '日本银行账户' : value === 'cn-bank' ? '中国银行账户' : value === 'alipay' ? '支付宝' : '';
 }
 function detailRow(name: string, r: SalaryRecord): Cell[] {
-  return [name, r.currency === 'CNY' ? '人民币 CNY' : '日元 JPY', r.finalSalary, STATUS[r.status].label, r.workDate, r.workContent,
+  return [name, r.currency === 'CNY' ? '人民币 CNY' : '日元 JPY', r.finalSalary,
+    r.status === 3 ? deductionAmount(r) : '', deductionAmount(r) ? r.deduction?.reason ?? '' : '',
+    r.status === 3 ? netSalary(r) : '', STATUS[r.status].label, r.workDate, r.workContent,
     getDepartmentLabel(r.departmentKey, r.departmentLabel), r.checkUser, r.reviewerName || (r.reviewerUserId ? '已分配' : '未指定审核员，由管理员处理'),
     getApplyTypeLabel(r.applyType), r.rate, r.amount, r.startTime, r.endTime, r.workHours, r.restHours, r.travelStart, r.travelEnd,
     r.travelFee, r.mealFee ?? 0, r.miscFee ?? 0, r.memo, r.checkDate ? formatJapanDateTime(r.checkDate) : '', r.auditMemo];
@@ -63,10 +65,10 @@ function columnName(index: number) {
 function worksheet(sheet: PayrollExportSheet) {
   const width = Math.max(...sheet.rows.map(row => row.length));
   const widths = sheet.overview ? [23, 27, 20, 25, 18, 29, 24, 23, 34, 24, 26]
-    : [23, 18, 23, 14, 16, 36, 16, 23, 32, 16, 16, 12, 14, 14, 16, 22, 23, 23, 16, 16, 16, 36, 25, 36];
+    : [23, 18, 23, 18, 36, 18, 14, 16, 36, 16, 23, 32, 16, 16, 12, 14, 14, 16, 22, 23, 23, 16, 16, 16, 36, 25, 36];
   const body = sheet.rows.map((row, index) => `<row r="${index + 1}"${index === 0 ? ' ht="32" customHeight="1"' : index === 1 ? ' ht="36" customHeight="1"' : ''}>${row.map((value, column) => {
     const style = index === 0 ? 5 : index === 1 ? 1 : sheet.overview && column === 9 ? 2 : sheet.overview && column === 10 ? 3
-      : (column === sheet.currencyColumn || column === sheet.amountColumn) ? (row[sheet.currencyColumn!] === '人民币 CNY' ? 3 : 2) : typeof value === 'string' ? 4 : 0;
+      : (column === sheet.currencyColumn || column === sheet.amountColumn || (!sheet.overview && (column === 3 || column === 5) && typeof value === 'number')) ? (row[sheet.currencyColumn!] === '人民币 CNY' ? 3 : 2) : typeof value === 'string' ? 4 : 0;
     const address = `${columnName(column)}${index + 1}`;
     return typeof value === 'number' && Number.isFinite(value)
       ? `<c r="${address}" s="${style}"><v>${value}</v></c>`

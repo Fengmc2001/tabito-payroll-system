@@ -1,7 +1,8 @@
 'use client';
 import {CSSProperties, Fragment, useEffect, useRef, useState} from 'react';
 import {ChevronDown, ChevronUp} from 'lucide-react';
-import {RecordHistoryItem, ReviewSalaryItem, SalaryRecord, STATUS, formatJapanDateTime, getDepartmentLabel} from '../lib/payroll';
+import {RecordHistoryItem, ReviewSalaryItem, SalaryRecord, STATUS, deductionAmount, netSalary, formatJapanDateTime, getDepartmentLabel} from '../lib/payroll';
+import {DeductionDialog} from './SalaryDeduction';
 import {employeeName, reviewPage} from '../lib/review-table';
 import {apiRequest} from '../lib/api-client';
 import {Money} from './payroll-ui';
@@ -15,6 +16,7 @@ export function ReviewTable({items,administrator,locked,busyId,onApprove,onRejec
   onApprove:(item:ReviewSalaryItem)=>void; onReject:(item:ReviewSalaryItem)=>void; onRefresh:()=>Promise<void>;
 }) {
   const [requestedPage,setPage]=useState(1);
+  const [adjusting,setAdjusting]=useState<ReviewSalaryItem|null>(null);
   const {page,pages,items:pageItems}=reviewPage(items,requestedPage);
   const [expansion,setExpansion]=useState<{page:number;ids:string[]}>({page:1,ids:[]});
   const expanded=expansion.page===page ? expansion.ids : [];
@@ -48,7 +50,9 @@ export function ReviewTable({items,administrator,locked,busyId,onApprove,onRejec
           return <Fragment key={r.id}>
             <tr className={`review-table-row review-table-row--${status.tone}`} data-record-id={r.id}>
               <th scope="row"><span className="review-cell-truncate" title={name}>{name}</span></th>
-              <td className="review-table-amount"><Money amount={r.finalSalary} currency={r.currency}/><LessonForecastAmountNote record={r}/></td>
+              <td className="review-table-amount"><Money amount={r.finalSalary} currency={r.currency}/>
+                {deductionAmount(r)>0 && <small className="deduction-tag">控除 −{deductionAmount(r).toLocaleString('zh-CN')}<br/>实发 {netSalary(r).toLocaleString('zh-CN')}</small>}
+                <LessonForecastAmountNote record={r}/></td>
               <td><span className={`status-badge status-badge--${status.tone}`}>{status.label}</span></td>
               <td><time dateTime={r.workDate}>{r.workDate}</time></td>
               <td><span className="review-cell-truncate" title={r.workContent}>{r.workContent || '—'}</span>{r.source==='platform-subsidy' && <small className="review-system-tag">系统自动生成 · 展开详情看算法</small>}<LessonForecastTag record={r} amountShownElsewhere/></td>
@@ -58,7 +62,14 @@ export function ReviewTable({items,administrator,locked,busyId,onApprove,onRejec
               <td>{item.submittedAt?<time dateTime={item.submittedAt}>{formatJapanDateTime(item.submittedAt)}</time>:<span title="旧记录未保存提交时间">—</span>}</td>
               <td className="review-table-details"><button type="button" aria-expanded={open} aria-controls={`review-detail-${r.id}`} onClick={()=>toggle(r.id)}>{open?'收起详情':'展开详情'}</button></td>
               <td className="review-table-operation">
-                {r.status===2?<div className="review-fixed-actions"><button type="button" className="review-approve" disabled={locked} aria-label={`通过 ${name} ${r.workDate}`} onClick={()=>onApprove(item)}>{busyId===r.id?'处理中':'通过'}</button><button type="button" className="review-reject" disabled={locked} aria-label={`驳回 ${name} ${r.workDate}`} onClick={()=>onReject(item)}>驳回</button></div>:<span className="review-operation-done">{status.label}</span>}
+                {r.status===2?<div className="review-fixed-actions">
+                  <button type="button" className="review-approve" disabled={locked} aria-label={`通过 ${name} ${r.workDate}`} onClick={()=>onApprove(item)}>{busyId===r.id?'处理中':'通过'}</button>
+                  <button type="button" className="review-reject" disabled={locked} aria-label={`驳回 ${name} ${r.workDate}`} onClick={()=>onReject(item)}>驳回</button>
+                </div> : administrator && r.status === 3 && r.finalSalary > 0 ? (
+                  <div className="review-fixed-actions"><button type="button" className="review-deduction" disabled={locked} onClick={()=>setAdjusting(item)}>
+                    {deductionAmount(r)>0 ? '修改控除' : '设置控除'}
+                  </button></div>
+                ) : <span className="review-operation-done">{status.label}</span>}
               </td>
             </tr>
             {open && <tr className="review-table-detail-row"><td colSpan={11}>
@@ -73,6 +84,7 @@ export function ReviewTable({items,administrator,locked,busyId,onApprove,onRejec
       </table>
     </div>
     <nav className="review-table-pagination" aria-label="工资审批分页"><span>每页 20 条</span><button type="button" className="secondary-button" disabled={locked||page<=1} onClick={()=>changePage(page-1)}>上一页</button><span aria-live="polite">{page} / {pages}</span><button type="button" className="secondary-button" disabled={locked||page>=pages} onClick={()=>changePage(page+1)}>下一页</button></nav>
+    {adjusting && <DeductionDialog item={adjusting} onRefresh={onRefresh} onClose={()=>setAdjusting(null)} />}
   </div>;
 }
 

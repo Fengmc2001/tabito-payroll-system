@@ -1,6 +1,7 @@
 'use client';
 
 import { RecordDetailsButton } from './RecordDetailsButton';
+import { DeductionNotice, DeductionSummary } from './SalaryDeduction';
 import { NumberInput, TravelFields } from './PayrollInputs';
 import { DateInput } from './DateInput';
 import { TimeInput } from './TimeInput';
@@ -21,6 +22,8 @@ import {
   cloneAsDraft,
   currentMonth,
   defaultPayrollMonth,
+  deductionAmount,
+  netSalary,
   createRecord,
   emptyCurrencyAmounts,
   formatHours,
@@ -195,11 +198,12 @@ export function SalaryWorkspace({
         </div>
       </div>
 
+      <DeductionSummary records={approved} />
       <div className="summary-grid summary-grid--five">
-        <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} />} />
+        <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} records={approved} />} />
         <SummaryCard label="未提交" value={<CurrencyAmountsView amounts={summary.draft} />} tone="draft" />
         <SummaryCard label="待审核" value={<CurrencyAmountsView amounts={summary.pending} />} tone="pending" />
-        <SummaryCard label="已通过" value={<CurrencyAmountsView amounts={summary.approved} />} tone="approved" />
+        <SummaryCard label="已通过实发" value={<CurrencyAmountsView amounts={summary.approved} records={approved} />} tone="approved" />
         <SummaryCard label="已驳回" value={<CurrencyAmountsView amounts={summary.rejected} />} tone="rejected" />
       </div>
 
@@ -208,7 +212,7 @@ export function SalaryWorkspace({
       {systemRecords.length > 0 && (
         <section className="salary-record-section salary-record-section--system" aria-labelledby="salary-system-records-title">
           <div className="salary-record-section__heading">
-            <div><h2 id="salary-system-records-title">系统自动申报 · 只读</h2><CurrencyAmountsView amounts={sumAmounts(systemRecords)} /></div>
+            <div><h2 id="salary-system-records-title">系统自动申报 · 只读</h2><CurrencyAmountsView amounts={sumAmounts(systemRecords)} records={systemRecords} /></div>
             <span>{systemRecords.length} 条</span>
           </div>
           <p className="salary-system-records__note">
@@ -249,7 +253,7 @@ export function SalaryHistory({ records }: { records: SalaryRecord[] }) {
   const [month, setMonth] = useState(currentMonth);
   const approved = records
     .filter((record) => record.status === 3 && record.workDate.startsWith(month))
-    .sort((left, right) => right.workDate.localeCompare(left.workDate));
+    .sort(deductionsFirst);
   const totalSalary = sumAmounts(approved);
   const { workHours: totalHours, restHours: totalRest } = sumWorkTime(approved);
 
@@ -266,8 +270,9 @@ export function SalaryHistory({ records }: { records: SalaryRecord[] }) {
         </label>
       </div>
 
+      <DeductionSummary records={approved} />
       <div className="summary-grid summary-grid--three">
-        <SummaryCard label="审核通过工资" value={<CurrencyAmountsView amounts={totalSalary} />} tone="approved" />
+        <SummaryCard label="已通过实发" value={<CurrencyAmountsView amounts={totalSalary} records={approved} />} tone="approved" />
         <SummaryCard label="劳动时间" value={`${formatHours(totalHours)} 小时`} />
         <SummaryCard label="休息时间" value={`${formatHours(totalRest)} 小时`} />
       </div>
@@ -282,11 +287,12 @@ export function SalaryHistory({ records }: { records: SalaryRecord[] }) {
                 <strong>{record.workDate}</strong>
                 <span className="status-badge status-badge--approved">审核通过</span>
               </div>
+              <DeductionNotice record={record} />
               <dl>
                 <div><dt>工作负责人</dt><dd>{record.checkUser || '-'}</dd></div>
                 <div><dt>工作所属部门</dt><dd>{getDepartmentLabel(record.departmentKey, record.departmentLabel)}</dd></div>
                 <div><dt>计费方式</dt><dd>{getApplyTypeLabel(record.applyType)}</dd></div>
-                <div><dt>工作收入</dt><dd><Money amount={record.finalSalary} currency={record.currency} /></dd></div>
+                <div><dt>实发金额</dt><dd><Money amount={netSalary(record)} currency={record.currency} /></dd></div>
                 <div><dt>劳动/休息</dt><dd>{formatHours(record.workHours)} / {formatHours(record.restHours)} 小时</dd></div>
                 <div><dt>支付日</dt><dd>{nextPaymentDate(record.workDate)}</dd></div>
               </dl>
@@ -322,6 +328,21 @@ export function SummaryCard({
   );
 }
 
+function deductionsFirst(left: SalaryRecord, right: SalaryRecord) {
+  return Number(deductionAmount(right) > 0) - Number(deductionAmount(left) > 0)
+    || right.workDate.localeCompare(left.workDate);
+}
+
+function SalaryText({ value }: { value: string }) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return <span className="muted-text">—</span>;
+  if (text.length <= 80 && text.split('\n').length <= 4) return <span>{text}</span>;
+  return <details className="salary-text-more">
+    <summary><span>{Array.from(text).slice(0, 60).join('')}…</span></summary>
+    <span>{text}</span>
+  </details>;
+}
+
 export function SalaryTable({
   records,
   onEdit,
@@ -347,6 +368,8 @@ export function SalaryTable({
   }
 
   const hasActions = !readOnly && Boolean(onEdit || onCopy || onDelete || onReopen);
+  const hasDeductions = records.some(record => deductionAmount(record) > 0);
+  const ordered = hasDeductions ? [...records].sort(deductionsFirst) : records;
 
   return (
     <div className="data-table-wrap salary-table-wrap" tabIndex={0} role="region" aria-label="工资表（可左右滑动）">
@@ -354,24 +377,35 @@ export function SalaryTable({
         <thead>
           <tr>
             <th>日期</th>
+            <th>{hasDeductions ? '收入与实发' : '工作收入'}</th>
+            <th>工作内容</th>
+            <th>备注</th>
             <th>工作负责人</th>
             <th>工作所属部门</th>
             <th>计费方式</th>
-            <th>工作收入</th>
             <th>状态</th>
             <th>详情</th>{hasActions && <th>操作</th>}
           </tr>
         </thead>
         <tbody>
-          {records.map((record) => {
+          {ordered.map((record) => {
             const status = STATUS[record.status];
             return (
               <tr key={record.id}>
                 <td data-label="日期">{record.workDate}</td>
+                <td data-label="工作收入">
+                  {deductionAmount(record) > 0
+                    ? <><strong>实发 <Money amount={netSalary(record)} currency={record.currency} /></strong><small className="deduction-tag">控除 −{deductionAmount(record).toLocaleString('zh-CN')}</small>
+                      <span className="deduction-reason">{record.deduction?.reason}</span>
+                      <small className="muted-text">原额 {record.finalSalary.toLocaleString('zh-CN')}</small></>
+                    : <Money amount={record.finalSalary} currency={record.currency} />}
+                  <LessonForecastTag record={record} hint="点详情看怎么算的" />
+                </td>
+                <td data-label="工作内容" className="salary-text"><SalaryText value={record.workContent} /></td>
+                <td data-label="备注" className="salary-text"><SalaryText value={record.memo} /></td>
                 <td data-label="负责人">{record.checkUser || '-'}</td>
                 <td data-label="部门">{getDepartmentLabel(record.departmentKey, record.departmentLabel)}</td>
                 <td data-label="计费方式">{getApplyTypeLabel(record.applyType)}</td>
-                <td data-label="工作收入"><Money amount={record.finalSalary} currency={record.currency} /><LessonForecastTag record={record} hint="点详情看怎么算的" /></td>
                 <td data-label="状态">
                   <span className={`status-badge status-badge--${status.tone}`}>{status.label}</span>
                   {record.auditMemo && <small className="salary-audit-note">{record.auditMemo}</small>}
@@ -411,7 +445,7 @@ export function SalaryStatusSection({
   return (
     <section className={`salary-record-section salary-record-section--${tone}`}>
       <div className="salary-record-section__heading">
-        <div><h2>{title}</h2><CurrencyAmountsView amounts={sumAmounts(records)} /></div>
+        <div><h2>{title}{tone === 'approved' && records.some(record => deductionAmount(record) > 0) ? ' · 实发' : ''}</h2><CurrencyAmountsView amounts={sumAmounts(records)} records={records} /></div>
         <span>{records.length} 条</span>
       </div>
       <SalaryTable
@@ -646,10 +680,10 @@ export function SalaryRecordDialog({
 export function summarize(records: SalaryRecord[]) {
   return records.reduce(
     (summary, record) => {
-      summary.total[record.currency] += record.finalSalary;
+      summary.total[record.currency] += netSalary(record);
       if (record.status === 1) summary.draft[record.currency] += record.finalSalary;
       if (record.status === 2) summary.pending[record.currency] += record.finalSalary;
-      if (record.status === 3) summary.approved[record.currency] += record.finalSalary;
+      if (record.status === 3) summary.approved[record.currency] += netSalary(record);
       if (record.status === 4) summary.rejected[record.currency] += record.finalSalary;
       return summary;
     },
@@ -665,7 +699,7 @@ export function summarize(records: SalaryRecord[]) {
 
 export function sumAmounts(records: SalaryRecord[]): CurrencyAmounts {
   return records.reduce((totals, record) => {
-    totals[record.currency] += record.finalSalary;
+    totals[record.currency] += netSalary(record);
     return totals;
   }, emptyCurrencyAmounts());
 }

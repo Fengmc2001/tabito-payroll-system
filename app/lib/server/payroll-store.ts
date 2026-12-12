@@ -35,6 +35,7 @@ import {
   createRecord,
   currentMonth,
   dateInJapan,
+  deductionAmount,
   defaultPayrollMonth,
   dateIsValid,
   emptyCurrencyAmounts,
@@ -44,6 +45,7 @@ import {
   monthDateRange,
   monthIsValid,
   mutationRequestIsSameOrigin,
+  netSalary,
   platformUsageSubsidyAmount,
   PLATFORM_SUBSIDY_BASE_CNY,
   platformSubsidyWorking,
@@ -589,6 +591,51 @@ async function latestSubsidyRecord(actor: SessionActor, userId: string, currency
     .bind(userId, userId, currency, actor.userId, userId).first<{data_json: string}>();
   if (!row) return null;
   return parseRecord(row.data_json, currency);
+}
+
+// An adjustment belongs to the approved record. Keep its original calculation,
+// reviewer and approval time intact, including for system-generated lessons.
+export async function setSalaryDeduction(actor: SessionActor, id: string, input: unknown): Promise<SalaryRecord> {
+  requireRole(actor, ['admin']);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(400, '控除数据格式无效。');
+  const { amount, reason: reasonInput, expectedUpdatedAt } = input as Record<string, unknown>;
+  if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 0) {
+    throw new ApiError(400, '控除金额必须是非负整数。');
+  }
+  const reason = cleanStringStrict(reasonInput, 300, amount ? '控除理由' : '撤销理由');
+  if (!reason) throw new ApiError(400, amount ? '请填写控除理由。' : '请填写撤销理由。');
+  if (typeof expectedUpdatedAt !== 'string' || !expectedUpdatedAt) {
+    throw new ApiError(400, '缺少工资记录版本，请刷新后重试。');
+  }
+  const db = await database();
+  const row = await db.prepare('SELECT * FROM payroll_salary_records WHERE id = ?').bind(id).first<RecordRow>();
+  if (!row) throw new ApiError(404, '未找到工资记录。');
+  const record = recordFromRow(row);
+  if (row.status !== 3 || record.status !== 3) throw new ApiError(409, '只能调整已审核通过的工资。');
+  if (record.updatedAt !== expectedUpdatedAt) throw new ApiError(409, '工资记录已变化，请刷新后重新核对。');
+  if (!Number.isSafeInteger(record.finalSalary) || amount > record.finalSalary) {
+    throw new ApiError(400, '控除金额不能超过该笔已通过的工资。');
+  }
+  const previousAmount = deductionAmount(record);
+  if (!amount && !previousAmount) throw new ApiError(400, '该笔工资没有可撤销的控除。');
+  const now = nextVersionTimestamp(record.updatedAt);
+  const deduction = { amount, reason };
+  const auditId = newId('audit');
+  const action = amount ? 'salary.deduction' : 'salary.deduction_remove';
+  const [mutation] = await db.batch([
+    db.prepare(`UPDATE payroll_salary_records SET updated_at = ?,
+        data_json = json_set(data_json, '$.updatedAt', ?, '$.deduction', json(?))
+      WHERE id = ? AND status = 3 AND updated_at = ?
+        AND EXISTS (SELECT 1 FROM payroll_users WHERE id = ? AND status = 'active' AND role = 'admin')`)
+      .bind(now, now, JSON.stringify(deduction), id, record.updatedAt, actor.userId),
+    changedSalaryAuditStatement(db, auditId, actor.userId, action, id, {
+      subjectUserId: record.userId, businessMonth: record.workDate.slice(0, 7),
+      currency: record.currency, previousAmount, amount, reason,
+    }, now),
+    ...recordLifecycleStatements(db, [id], auditId),
+  ]);
+  if (!mutation.meta.changes) throw new ApiError(409, '工资记录或管理员权限已变化，请刷新后重试。');
+  return { ...record, deduction, updatedAt: now };
 }
 
 export async function voidSalaryRecord(
@@ -2532,7 +2579,7 @@ export async function getStaffTransferSheet(actor: SessionActor, requestedMonth?
     if (!records.length && (scope === 'assigned' || !completeProfile)) continue;
     rows.push({ user: completeProfile ? toManagedUser(user) : { ...toManagedUser(user), email: '', lastLoginAt: null, profileReady: false, createdAt: '', updatedAt: '' },
       profile: completeProfile ? parseProfile(user.profile_json) : createEmptyProfile(),
-      records, completeProfile, approvedAmounts: sumByCurrency(records.filter((r) => r.status === 3)),
+      records, completeProfile, approvedAmounts: approvedNetAmounts(records),
       pdfFiles: completeProfile ? files.results.filter((file) => file.user_id === user.id).map(toStoredFileInfo) : [] });
   }
   return rows;
@@ -2579,7 +2626,8 @@ export async function getAuditOverview(
       departmentLabel,
       recordCount: departmentRecords.length,
       submittedAmounts: sumByCurrency(departmentRecords),
-      approvedAmounts: sumByCurrency(departmentRecords.filter((record) => record.status === 3)),
+      approvedAmounts: approvedNetAmounts(departmentRecords),
+      deductionAmounts: sumByCurrency(departmentRecords, deductionAmount),
     })).sort((left, right) => right.recordCount - left.recordCount),
     recentLogs: await queryAuditLogs(db, 10, actor),
     employees,
@@ -3312,7 +3360,8 @@ async function listStaffEmployeesInternal(db: D1Database, actor: SessionActor, f
       ...toManagedUser(row),
       recordCount: records.length,
       submittedAmounts: sumByCurrency(submitted),
-      approvedAmounts: sumByCurrency(records.filter((record) => record.status === 3)),
+      approvedAmounts: approvedNetAmounts(records),
+      deductionAmounts: sumByCurrency(records, deductionAmount),
     };
   });
 }
@@ -3348,14 +3397,19 @@ function summarizeRecords(records: SalaryRecord[], month: string): MonthlyPayrol
     recordCount: records.length,
     submittedAmounts: sumByCurrency(submitted),
     pendingAmounts: sumByCurrency(records.filter((record) => record.status === 2)),
-    approvedAmounts: sumByCurrency(records.filter((record) => record.status === 3)),
+    approvedAmounts: approvedNetAmounts(records),
+    deductionAmounts: sumByCurrency(records, deductionAmount),
     rejectedAmounts: sumByCurrency(records.filter((record) => record.status === 4)),
   };
 }
 
-function sumByCurrency(records: SalaryRecord[]): CurrencyAmounts {
+function approvedNetAmounts(records: SalaryRecord[]): CurrencyAmounts {
+  return sumByCurrency(records.filter((record) => record.status === 3), netSalary);
+}
+
+function sumByCurrency(records: SalaryRecord[], amountOf = (record: SalaryRecord) => record.finalSalary): CurrencyAmounts {
   return records.reduce((totals, record) => {
-    totals[record.currency] += record.finalSalary;
+    totals[record.currency] += amountOf(record);
     return totals;
   }, emptyCurrencyAmounts());
 }

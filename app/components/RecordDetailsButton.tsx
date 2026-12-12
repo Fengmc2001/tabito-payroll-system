@@ -1,13 +1,14 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { RecordHistoryItem, SalaryRecord, STATUS, formatHours, formatJapanDateTime, getApplyTypeLabel, getDepartmentLabel } from '../lib/payroll';
+import { RecordHistoryItem, SalaryRecord, STATUS, deductionAmount, formatHours, formatJapanDateTime, getApplyTypeLabel, getDepartmentLabel } from '../lib/payroll';
 import { apiRequest } from '../lib/api-client';
 import { appPath } from '../lib/app-path';
 import { Money } from './payroll-ui';
 import { useModalFocus } from './interaction-guards';
 import { PlatformSubsidyCalculation } from './PlatformSubsidyPanel';
 import { LessonForecastCalculation } from './LessonForecastPanel';
+import { DeductionNotice } from './SalaryDeduction';
 
 export function RecordDetailsButton({record, label = '详情与审批记录'}: {record: SalaryRecord; label?: string}) {
   const [open, setOpen] = useState(false);
@@ -41,6 +42,8 @@ export function RecordHistoryContent({result}: {result:{record:SalaryRecord;hist
       <h3>提交与审批记录</h3>
       <div className="record-history-list">{result.history.length ? result.history.map((h) => <article className="record-history-entry" key={h.id}>
         <strong>{historyAction(h.action)} · {h.actorName}</strong><p>{formatJapanDateTime(h.createdAt)}</p>
+        {h.action === 'salary.deduction_remove' && <p>撤销理由　{h.record?.deduction?.reason}</p>}
+        {h.action === 'salary.deduction' && h.record?.deduction && <p>控除 <Money amount={-h.record.deduction.amount} currency={h.record.currency} />　{h.record.deduction.reason}</p>}
         {(h.record?.auditMemo || h.auditMemo) && <p>审核备注：{h.record?.auditMemo || h.auditMemo}</p>}
         {h.record ? <details><summary>查看当时的申报内容</summary><RecordContent record={h.record} /></details> : <p>旧版操作记录未保存当时的明细快照。</p>}
       </article>) : <p>这条旧申报尚无历史快照，现有审批结果见上方。</p>}</div>
@@ -54,7 +57,9 @@ function HistoryLoader({id,onResult,onError,onStart}: {id:string;onResult:(value
   return null;
 }
 function RecordContent({record:r}: {record: SalaryRecord}) {
-  return <div><div className="section-heading-inline"><strong>{r.workDate} · {STATUS[r.status].label}</strong><Money amount={r.finalSalary} currency={r.currency} /></div>
+  return <div><div className="section-heading-inline"><strong>{r.workDate} · {STATUS[r.status].label}</strong>
+    {!deductionAmount(r) && <Money amount={r.finalSalary} currency={r.currency} />}</div>
+    <DeductionNotice record={r} />
     <dl className="record-detail-grid">
       <div><dt>工作负责人</dt><dd>{r.checkUser || '—'}</dd></div>
       {r.status !== 1 && <div><dt>指定审核员</dt><dd>{r.reviewerName || (r.reviewerUserId ? '已分配' : '未指定审核员，由管理员处理')}</dd></div>}
@@ -79,6 +84,8 @@ function RecordContent({record:r}: {record: SalaryRecord}) {
   </div>;
 }
 function historyAction(action: string) {
+  if (action === 'salary.deduction') return '设置或修改控除';
+  if (action === 'salary.deduction_remove') return '撤销控除';
   if (action === 'salary.void') return '作废申报';
   if (action === 'salary.platform_subsidy_restate') return '按新规则改金额';
   if (action === 'salary.platform_subsidy_restate_undo') return '撤回改动，恢复原金额';
