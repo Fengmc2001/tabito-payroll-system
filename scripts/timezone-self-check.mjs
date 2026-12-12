@@ -57,6 +57,7 @@ if (!process.argv.includes('--child')) {
     database: async () => ({ prepare: () => ({ bind: () => ({ all: async () => ({ results: [] }) }) }) }),
     requireFeature: async () => {}, recordAccessSql: () => '1',
     listStaffEmployeesInternal: async () => [], recordFromRow: (row) => row,
+    readMonthlyDeductions: async () => [],
     summarizeRecords: (records, month) => ({ month, count: records.length }),
     queryAuditLogs: async () => [],
   };

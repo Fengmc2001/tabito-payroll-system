@@ -16,6 +16,8 @@ import {
   FixedPayrollSchedule,
   ManagedUser,
   ManagedUserUpdateInput,
+  MonthlyDeduction,
+  approvedPayment,
   MonthlyPayrollSummary,
   PROFILE_TEXT_MAX_LENGTH,
   PayrollScheduleSession,
@@ -452,6 +454,27 @@ export async function requireSession(
   };
 }
 
+// Only an explicit request from a visible month picker consumes a reminder. Account
+// refreshes and sign-ins on other devices must leave this marker untouched.
+export async function claimPayrollMonthHint(actor: SessionActor, requestedMonth: unknown) {
+  const requested = requireMonth(requestedMonth);
+  const db = await database();
+  const tokenHash = await sessionTokenHash(actor.token);
+  const now = new Date();
+  const month = dateInJapan(now).slice(0, 7);
+  if (requested !== month || defaultPayrollMonth(now) !== month) return { show: false, month };
+
+  // A single conditional upsert chooses one tab or device. YYYY-MM sorts
+  // chronologically, so a delayed request cannot move the marker backwards.
+  const result = await db.prepare(`INSERT INTO payroll_settings (key, value, updated_by, updated_at)
+    SELECT ?, ?, u.id, ? FROM payroll_sessions s JOIN payroll_users u ON u.id = s.user_id
+    WHERE s.token = ? AND s.user_id = ? AND s.expires_at > ? AND u.status = 'active'
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    WHERE payroll_settings.value < excluded.value`)
+    .bind(`payroll_month_hint:${actor.userId}`, month, now.toISOString(), tokenHash, actor.userId, now.getTime()).run();
+  return { show: result.meta.changes === 1, month };
+}
+
 export async function getAccount(userId: string) {
   const user = await getUserById(userId);
   if (!user) throw new ApiError(404, '未找到用户。');
@@ -462,6 +485,7 @@ export async function getAccount(userId: string) {
   account.passwordSet = !user.password_digest.startsWith(PLATFORM_ONLY_PASSWORD);
   account.profileVersion = await sha256Hex(user.profile_json);
   account.salaryRecords = await listSalaryRecords(userId);
+  account.monthlyDeductions = await readMonthlyDeductions(db, { userId });
   return account;
 }
 
@@ -589,6 +613,91 @@ async function latestSubsidyRecord(actor: SessionActor, userId: string, currency
     .bind(userId, userId, currency, actor.userId, userId).first<{data_json: string}>();
   if (!row) return null;
   return parseRecord(row.data_json, currency);
+}
+
+// The monthly adjustment is independent of claims. Keep old installations readable
+// while migration 0010 is staged, but never acknowledge a write without the table.
+async function readMonthlyDeductions(
+  db: D1Database,
+  scope: { userId: string } | { actor: SessionActor },
+  month?: string,
+  mode: 'active' | 'editor' | 'write' = 'active',
+): Promise<MonthlyDeduction[]> {
+  if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'payroll_monthly_deductions'").first()) {
+    if (mode === 'write') throw new ApiError(503, '工资库尚未执行月度控除迁移 0010。');
+    return [];
+  }
+  const access = 'userId' in scope ? 'd.user_id = ?' : fullAccessSql(scope.actor, 'd.user_id');
+  const bindings = 'userId' in scope ? [scope.userId] : [];
+  if (month) bindings.push(month);
+  const rows = await db.prepare(`SELECT d.user_id AS userId, d.month, d.currency, d.amount, d.reason, d.updated_at AS updatedAt
+    FROM payroll_monthly_deductions d WHERE ${access}
+      ${month ? 'AND d.month = ?' : ''} ${mode === 'active' ? 'AND d.amount > 0' : ''}
+    ORDER BY d.month DESC`).bind(...bindings).all<MonthlyDeduction>();
+  return rows.results;
+}
+
+export async function listMonthlyDeductions(actor: SessionActor, userId = actor.userId, month?: string) {
+  requirePayrollTarget(actor, userId);
+  const db = await database();
+  const selectedMonth = month === undefined ? undefined : requireMonth(month);
+  const mode = actor.role === 'admin' && selectedMonth ? 'editor' : 'active';
+  return readMonthlyDeductions(db, { userId }, selectedMonth, mode);
+}
+
+export async function listReviewMonthlyDeductions(actor: SessionActor) {
+  requireRole(actor, ['admin']);
+  return readMonthlyDeductions(await database(), { actor });
+}
+
+export async function setMonthlyDeduction(actor: SessionActor, input: unknown): Promise<MonthlyDeduction> {
+  requireRole(actor, ['admin']);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(400, '控除数据格式无效。');
+  const fields = input as Record<string, unknown>;
+  const userId = cleanStringStrict(fields.userId, 120, '员工账号');
+  if (!userId) throw new ApiError(400, '请选择员工。');
+  if (userId === actor.userId) throw new ApiError(403, '不能为自己设置控除。');
+  const month = requireMonth(fields.month);
+  const currency = sanitizeCurrency(fields.currency);
+  const { amount, expectedUpdatedAt } = fields;
+  if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 0 || amount > 999_999_999) {
+    throw new ApiError(400, '控除金额须为 0 至 999,999,999 的整数。');
+  }
+  const reason = cleanStringStrict(fields.reason, 300, amount ? '控除理由' : '撤销理由');
+  if (!reason) throw new ApiError(400, amount ? '请填写控除理由。' : '请填写撤销理由。');
+  if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !expectedUpdatedAt)) {
+    throw new ApiError(400, '缺少控除版本，请刷新后重试。');
+  }
+  const db = await database();
+  await requireTargetUser(db, userId, true);
+  const [previous] = await readMonthlyDeductions(db, { userId }, month, 'write');
+  if ((previous?.updatedAt ?? null) !== expectedUpdatedAt) throw new ApiError(409, '月度控除已变化，请刷新后重新核对。');
+  if (!amount && !previous?.amount) throw new ApiError(400, '该月没有可撤销的控除。');
+  const updatedAt = nextVersionTimestamp(previous?.updatedAt ?? '');
+  const deduction = { userId, month, currency: amount ? currency : previous.currency, amount, reason, updatedAt };
+  const detail = {
+    subjectUserId: userId, businessMonth: month, currency: deduction.currency, amount, reason,
+    previousAmount: previous?.amount ?? 0, previousCurrency: previous?.currency ?? null,
+  };
+  // Zero retains the version after a removal. An outdated "new" request can never
+  // recreate the deduction, even if it raced with an edit or cancellation.
+  const [mutation] = await db.batch([
+    db.prepare(`INSERT INTO payroll_monthly_deductions (user_id, month, currency, amount, reason, updated_by, updated_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (SELECT 1 FROM payroll_users WHERE id = ? AND role = 'admin' AND status = 'active')
+        AND EXISTS (SELECT 1 FROM payroll_users WHERE id = ? AND status = 'active')
+      ON CONFLICT(user_id, month) DO UPDATE SET currency = excluded.currency, amount = excluded.amount,
+        reason = excluded.reason, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+      WHERE payroll_monthly_deductions.updated_at = ?`)
+      .bind(userId, month, deduction.currency, amount, reason, actor.userId, updatedAt, actor.userId, userId, expectedUpdatedAt),
+    db.prepare(`INSERT INTO payroll_audit_logs
+      (id, actor_user_id, action, target_type, target_id, detail_json, subject_user_id, business_month, created_at)
+      SELECT ?, ?, ?, 'monthly_deduction', ?, ?, ?, ?, ? WHERE changes() = 1`)
+      .bind(newId('audit'), actor.userId, amount ? 'salary.monthly_deduction' : 'salary.monthly_deduction_remove',
+        `${userId}:${month}`, JSON.stringify(detail), userId, month, updatedAt),
+  ]);
+  if (!mutation.meta.changes) throw new ApiError(409, '月度控除或账号权限已变化，请刷新后重试。');
+  return deduction;
 }
 
 export async function voidSalaryRecord(
@@ -2492,6 +2601,7 @@ export async function getStaffEmployeeDetail(actor: SessionActor, targetUserId: 
   const userRow = await db.prepare('SELECT * FROM payroll_users WHERE id = ?').bind(targetUserId).first<UserRow>();
   if (!userRow) throw new ApiError(404, '未找到员工账号。');
   const salaryRecords = (await listSalaryRecords(targetUserId)).filter((r) => actor.role === 'admin' || actor.userId === targetUserId || r.status !== 1);
+  const monthlyDeductions = await readMonthlyDeductions(db, { userId: targetUserId });
   const filesResult = await db.prepare(`SELECT f.key, f.user_id, f.original_name, f.content_type, f.size, f.created_at,
     GROUP_CONCAT(DISTINCT r.reference_type) AS reference_types
     FROM payroll_files f LEFT JOIN payroll_file_references r ON r.file_key = f.key
@@ -2501,7 +2611,8 @@ export async function getStaffEmployeeDetail(actor: SessionActor, targetUserId: 
     profile: parseProfile(userRow.profile_json),
     files: filesResult.results.map(toStoredFileInfo),
     salaryRecords,
-    monthlySummaries: monthlySummaries(salaryRecords),
+    monthlyDeductions,
+    monthlySummaries: monthlySummaries(salaryRecords, monthlyDeductions),
     auditLogs: await queryAccountAuditLogs(db, targetUserId, undefined, actor),
   };
 }
@@ -2524,15 +2635,20 @@ export async function getStaffTransferSheet(actor: SessionActor, requestedMonth?
   const files = await db.prepare(`SELECT *, '' AS reference_types FROM payroll_files f
     WHERE user_id IN (SELECT value FROM json_each(?)) AND content_type = 'application/pdf' AND ${fileAccessSql(actor)}`)
     .bind(JSON.stringify(fullIds)).all<StaffFileRow>();
+  // Assigned-only figures are partial and must not consume a person-wide deduction.
+  const monthlyDeductions = scope === 'assigned' ? [] : await readMonthlyDeductions(db, { actor }, month);
+  const byUser = new Map(monthlyDeductions.map(item => [item.userId, item]));
   const rows: TransferSheetRow[] = [];
   const namedRecords = await withReviewerNames(db, result.results.map(recordFromRow));
   for (const user of users.results) {
     const records = namedRecords.filter((record) => record.userId === user.id);
     const completeProfile = Boolean(user.complete_profile);
     if (!records.length && (scope === 'assigned' || !completeProfile)) continue;
+    const deduction = completeProfile ? byUser.get(user.id) : undefined;
     rows.push({ user: completeProfile ? toManagedUser(user) : { ...toManagedUser(user), email: '', lastLoginAt: null, profileReady: false, createdAt: '', updatedAt: '' },
       profile: completeProfile ? parseProfile(user.profile_json) : createEmptyProfile(),
-      records, completeProfile, approvedAmounts: sumByCurrency(records.filter((r) => r.status === 3)),
+      records, completeProfile, deduction,
+      approvedAmounts: approvedPayment(records, deduction ? [deduction] : []).approvedAmounts,
       pdfFiles: completeProfile ? files.results.filter((file) => file.user_id === user.id).map(toStoredFileInfo) : [] });
   }
   return rows;
@@ -2552,7 +2668,9 @@ export async function getAuditOverview(
   const result = await db.prepare(`SELECT id, user_id, status, currency, reviewer_user_id, data_json
     FROM payroll_salary_records r WHERE status IN (2, 3, 4) AND work_date LIKE ? AND ${recordAccessSql(actor)}
     ORDER BY work_date DESC, updated_at DESC`).bind(`${year}-%`).all<RecordRow>();
-  const employees = await listStaffEmployeesInternal(db, actor);
+  const accessibleDeductions = await readMonthlyDeductions(db, { actor });
+  const employees = await listStaffEmployeesInternal(db, actor, false, accessibleDeductions);
+  const deductions = accessibleDeductions.filter(d => d.month.startsWith(year + '-') && (!input.userId || d.userId === input.userId));
   if (input.userId && !employees.some((employee) => employee.id === input.userId)) {
     throw new ApiError(404, '未找到要追踪的账号。');
   }
@@ -2569,17 +2687,19 @@ export async function getAuditOverview(
   return {
     year,
     month,
-    monthSummary: summarizeRecords(monthRecords, month),
-    yearSummary: summarizeRecords(records, year),
+    monthSummary: summarizeRecords(monthRecords, month, deductions.filter(d => d.month === month)),
+    yearSummary: summarizeRecords(records, year, deductions),
     monthlySummaries: Array.from({ length: 12 }, (_, index) => {
       const key = `${year}-${String(index + 1).padStart(2, '0')}`;
-      return summarizeRecords(records.filter((record) => record.workDate.startsWith(key)), key);
+      return summarizeRecords(records.filter((record) => record.workDate.startsWith(key)), key, deductions.filter(d => d.month === key));
     }),
     departmentSummaries: [...departments.entries()].map(([departmentLabel, departmentRecords]) => ({
       departmentLabel,
       recordCount: departmentRecords.length,
       submittedAmounts: sumByCurrency(departmentRecords),
-      approvedAmounts: sumByCurrency(departmentRecords.filter((record) => record.status === 3)),
+      // Deductions are not assigned to a department.
+      approvedAmounts: sumByCurrency(departmentRecords.filter(r => r.status === 3)),
+      deductionAmounts: emptyCurrencyAmounts(),
     })).sort((left, right) => right.recordCount - left.recordCount),
     recentLogs: await queryAuditLogs(db, 10, actor),
     employees,
@@ -3295,8 +3415,11 @@ async function queryAccountAuditLogs(db: D1Database, userId: string, month?: str
   return result.results.map(toAuditLogItem);
 }
 
-async function listStaffEmployeesInternal(db: D1Database, actor: SessionActor, fullOnly = false): Promise<EmployeeSummary[]> {
-  const [usersResult, recordsResult] = await Promise.all([
+async function listStaffEmployeesInternal(
+  db: D1Database, actor: SessionActor, fullOnly = false, accessibleDeductions?: MonthlyDeduction[],
+): Promise<EmployeeSummary[]> {
+  const [deductions, usersResult, recordsResult] = await Promise.all([
+    accessibleDeductions ?? readMonthlyDeductions(db, { actor }),
     db.prepare(`SELECT * FROM payroll_users u WHERE ${fullAccessSql(actor, 'u.id')} ${fullOnly ? '' : 'OR EXISTS (SELECT 1 FROM payroll_salary_records r WHERE r.user_id = u.id AND r.status != 1 AND ' + recordAccessSql(actor) + ')'} ORDER BY created_at ASC`).all<UserRow>(),
     db.prepare(`SELECT id, user_id, status, currency, reviewer_user_id, data_json FROM payroll_salary_records r WHERE r.status != 5 AND ${recordAccessSql(actor)}
       ORDER BY work_date DESC, created_at DESC`).all<RecordRow>(),
@@ -3312,7 +3435,7 @@ async function listStaffEmployeesInternal(db: D1Database, actor: SessionActor, f
       ...toManagedUser(row),
       recordCount: records.length,
       submittedAmounts: sumByCurrency(submitted),
-      approvedAmounts: sumByCurrency(records.filter((record) => record.status === 3)),
+      ...approvedPayment(records, deductions.filter(d => d.userId === row.id)),
     };
   });
 }
@@ -3335,20 +3458,20 @@ async function resolveWorkManager(db: D1Database, requestedId: unknown, legacyLa
   return matches.length === 1 ? matches[0] : null;
 }
 
-function monthlySummaries(records: SalaryRecord[]) {
-  const months = new Set(records.map((record) => record.workDate.slice(0, 7)).filter(Boolean));
+function monthlySummaries(records: SalaryRecord[], deductions: MonthlyDeduction[]) {
+  const months = new Set([...records.map(r => r.workDate.slice(0, 7)), ...deductions.map(d => d.month)]);
   return [...months].sort((left, right) => right.localeCompare(left))
-    .map((month) => summarizeRecords(records.filter((record) => record.workDate.startsWith(month)), month));
+    .map(month => summarizeRecords(records.filter(r => r.workDate.startsWith(month)), month, deductions.filter(d => d.month === month)));
 }
 
-function summarizeRecords(records: SalaryRecord[], month: string): MonthlyPayrollSummary {
+function summarizeRecords(records: SalaryRecord[], month: string, deductions: MonthlyDeduction[]): MonthlyPayrollSummary {
   const submitted = records.filter((record) => record.status !== 1);
   return {
     month,
     recordCount: records.length,
     submittedAmounts: sumByCurrency(submitted),
     pendingAmounts: sumByCurrency(records.filter((record) => record.status === 2)),
-    approvedAmounts: sumByCurrency(records.filter((record) => record.status === 3)),
+    ...approvedPayment(records, deductions),
     rejectedAmounts: sumByCurrency(records.filter((record) => record.status === 4)),
   };
 }

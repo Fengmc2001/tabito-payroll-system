@@ -1,5 +1,6 @@
 'use client';
 
+import { DeductionSummary } from './SalaryDeduction';
 import { SalaryTable } from './SalaryWorkspace';
 import { appPath } from '../lib/app-path';
 
@@ -69,14 +70,15 @@ export function TransferSheetWorkspace({role = 'admin'}: {role?: AccountRole}) {
     try {
       const fresh = await apiRequest<{rows:TransferSheetRow[]}>(`/api/staff/transfer-sheet?month=${encodeURIComponent(month)}&scope=${scope}`);
       if (requestRevision.current !== revision) return;
-      setRows(fresh.rows); downloadTransferSheet(fresh.rows, month);
+      setRows(fresh.rows); downloadTransferSheet(fresh.rows, month, scope === 'assigned');
     } catch(error) {
       if (requestRevision.current === revision) {setRows([]);setLoadedMonth('');setMessage(errorText(error));}
     } finally {if (requestRevision.current === revision) setExporting(false);}
   };
 
   const visibleRows = loadedMonth === month ? rows : [];
-  const showPayments = role === 'admin' || scope === 'granted';
+  const showPayments = scope !== 'assigned';
+  const approved = visibleRows.flatMap(row => row.records ?? []).filter(record => record.status === 3);
   const jpyTotal = sumApproved(visibleRows, 'JPY');
   const cnyTotal = sumApproved(visibleRows, 'CNY');
 
@@ -109,14 +111,14 @@ export function TransferSheetWorkspace({role = 'admin'}: {role?: AccountRole}) {
 
     <div className="transfer-sheet__summary">
       <span><b>{visibleRows.length}</b> 名员工</span>
-      {jpyTotal !== 0 && <span><Money amount={jpyTotal} currency="JPY" /></span>}
-      {cnyTotal !== 0 && <span><Money amount={cnyTotal} currency="CNY" /></span>}
-      {jpyTotal === 0 && cnyTotal === 0 && <span>暂无已通过工资</span>}
+      {approved.some(record => record.currency === 'JPY') && <span>{showPayments ? '实发' : '通过原额'} <Money amount={jpyTotal} currency="JPY" /></span>}
+      {approved.some(record => record.currency === 'CNY') && <span>{showPayments ? '实发' : '通过原额'} <Money amount={cnyTotal} currency="CNY" /></span>}
+      {approved.length === 0 && <span>暂无已通过工资</span>}
     </div>
 
     {loading && visibleRows.length === 0 ? <div className="empty-state">正在加载…</div> : (
       showPayments ? <div className="data-table-wrap transfer-table-wrap"><table className="data-table transfer-table">
-        <thead><tr><th>姓名</th><th>联系方式</th><th>收款方式</th><th>收款单位</th><th>支店</th><th>收款账号</th><th>账户名</th><th>收款人</th><th>证件号</th><th className="table-priority">已通过</th><th>PDF</th></tr></thead>
+        <thead><tr><th>姓名</th><th>联系方式</th><th>收款方式</th><th>收款单位</th><th>支店</th><th>收款账号</th><th>账户名</th><th>收款人</th><th>证件号</th><th className="table-priority">已通过实发</th><th>PDF</th></tr></thead>
         <tbody>{visibleRows.map((row) => <tr key={row.user.id}>
           <td><strong>{row.user.displayName}</strong></td>
           <td className="transfer-table__multiline">{row.profile.tel || '未填写'}</td>
@@ -127,12 +129,13 @@ export function TransferSheetWorkspace({role = 'admin'}: {role?: AccountRole}) {
           <td>{row.profile.bankAccountHolder || '未填写'}</td>
           <td>{effectivePayee(row.profile, row.user.displayName).name}</td>
           <td>{effectivePayee(row.profile, row.user.displayName).idNumber || '未填写'}</td>
-          <td className="table-priority"><CurrencyAmountsView amounts={row.approvedAmounts} /></td>
+          <td className="table-priority"><CurrencyAmountsView amounts={row.approvedAmounts} records={row.records} /></td>
           <td>{row.pdfFiles.length === 0 ? <span className="muted-text">无</span> : <div className="transfer-pdf-links">{row.pdfFiles.map((file, index) => <a key={file.key} href={appPath(`/api/files?key=${encodeURIComponent(file.key)}`)} target="_blank" rel="noreferrer" download title={file.name}><Paperclip size={11} aria-hidden="true" />PDF {index + 1}</a>)}</div>}</td>
         </tr>)}</tbody>
-      </table></div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>员工</th><th>申报条数</th><th>已通过金额（本人负责部分）</th></tr></thead><tbody>{visibleRows.map(row=><tr key={row.user.id}><td>{row.user.displayName}</td><td>{row.records?.length || 0}</td><td><CurrencyAmountsView amounts={row.approvedAmounts}/></td></tr>)}</tbody></table></div>
+      </table></div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>员工</th><th>申报条数</th><th>已通过原额（本人负责部分）</th></tr></thead><tbody>{visibleRows.map(row=><tr key={row.user.id}><td>{row.user.displayName}</td><td>{row.records?.length || 0}</td><td><CurrencyAmountsView amounts={row.approvedAmounts} records={row.records}/></td></tr>)}</tbody></table></div>
     )}
     {visibleRows.map(row=><details className="summary-records" key={row.user.id}><summary>{row.user.displayName} · {month} 工资明细 · {row.records?.length || 0} 条</summary>
+      <DeductionSummary deduction={row.deduction} records={row.records ?? []} />
       <SalaryTable records={row.records || []} readOnly emptyMessage="本月没有已申报记录。" />
     </details>)}
   </section>;
@@ -146,8 +149,8 @@ function sumApproved(rows: TransferSheetRow[], currency: keyof CurrencyAmounts) 
   return rows.reduce((sum, row) => sum + row.approvedAmounts[currency], 0);
 }
 
-function downloadTransferSheet(rows: TransferSheetRow[], month: string) {
-  const workbook = buildPayrollWorkbook(rows, month);
+function downloadTransferSheet(rows: TransferSheetRow[], month: string, assignedOnly: boolean) {
+  const workbook = buildPayrollWorkbook(rows, month, assignedOnly);
   const url = URL.createObjectURL(new Blob([new Uint8Array(workbook).buffer], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
   const anchor = document.createElement('a');
   anchor.href = url;

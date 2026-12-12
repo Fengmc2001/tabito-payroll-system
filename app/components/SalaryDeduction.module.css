@@ -1,0 +1,50 @@
+.summary {
+  margin-bottom: 18px;
+  padding: 15px 18px;
+  border: 1px solid #ecd8bf;
+  border-left: 3px solid #c8843a;
+  border-radius: 4px;
+  background: #fffbf5;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #38425b;
+  overflow-wrap: anywhere;
+}
+
+.summary > header, .preview > div, .context > div, .amounts > * {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+
+.summary h2 { margin: 0; color: var(--xly-navy-deep); font-size: 15px; }
+.summary time { margin-left: 5px; font-size: 12px; font-weight: 500; color: #58617a; }
+.summary > header strong { font-size: 16px; color: #993a20; }
+.summary :global(.money-value), .dialog :global(.money-value) { max-width: 100%; flex-wrap: wrap; white-space: normal; }
+.reason { margin: 7px 0 11px; white-space: pre-wrap; }
+.reason span { margin-right: 12px; color: #626a7a; }
+.amounts { display: flex; gap: 7px 25px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid #ecdfcf; }
+.amounts > strong, .preview > div:nth-child(2) { color: #176548; font-weight: 700; }
+
+.dialog form { font-size: 14px; }
+.context, .preview { border-radius: 6px; padding: 11px 14px; background: #f5f7fb; }
+.context time { color: #55627c; font-variant-numeric: tabular-nums; }
+.context p { font-size: 13px; margin-top: 5px; color: #55627c; max-height: 5.1em; overflow: auto; }
+.fields { display: grid; gap: 6px 12px; grid-template-columns: minmax(125px, 2fr) minmax(0, 3fr); }
+.fields label { grid-template-columns: minmax(0, 1fr); }
+.dialog input, .dialog select, .dialog textarea { min-width: 0; }
+.fields small { grid-column: 1 / -1; }
+.preview { background: #edf8f1; }
+.preview > div + div { margin-top: 6px; }
+.summary .pending, .preview .pending { margin: 7px 0 0; color: #8c481c; font-size: 13px; line-height: 1.6; }
+.dialog .toggle { margin-right: auto; border: none; padding: 4px 0; background: transparent; color: #ae363f; font-size: 13px; }
+
+@media (max-width: 640px) {
+  .summary { padding: 12px; }
+  .amounts { display: grid; gap: 6px; }
+  .dialog footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .dialog footer button { padding-inline: 9px; font-size: 13px; }
+  .dialog .toggle { padding-inline: 0; }
+}

@@ -1,4 +1,4 @@
-import { AuditLogItem, CurrencyAmounts, CurrencyCode, formatJapanDateTime } from '../lib/payroll';
+import { AuditLogItem, CurrencyAmounts, CurrencyCode, SalaryRecord, formatJapanDateTime } from '../lib/payroll';
 
 export function CurrencyBadge({ currency }: { currency: CurrencyCode }) {
   return <span className={`currency-code currency-code--${currency.toLowerCase()}`}>{currency === 'JPY' ? '日元 JPY' : '人民币 CNY'}</span>;
@@ -8,8 +8,9 @@ export function Money({ amount, currency }: { amount: number; currency: Currency
   return <span className="money-value"><CurrencyBadge currency={currency} /><b>{formatAmount(amount)}</b></span>;
 }
 
-export function CurrencyAmountsView({ amounts }: { amounts: CurrencyAmounts }) {
-  const entries = (['JPY', 'CNY'] as CurrencyCode[]).filter((currency) => amounts[currency] !== 0);
+export function CurrencyAmountsView({ amounts, records, deductions }: { amounts: CurrencyAmounts; records?: SalaryRecord[]; deductions?: CurrencyAmounts }) {
+  const entries = (['JPY', 'CNY'] as CurrencyCode[]).filter((currency) =>
+    amounts[currency] !== 0 || deductions?.[currency] || records?.some(record => record.currency === currency && record.status === 3));
   if (entries.length === 0) return <span className="currency-empty">—</span>;
   return (
     <span className="currency-totals">
@@ -59,6 +60,8 @@ export function auditActionLabel(action: string) {
     'salary.update': '修改工资记录',
     'salary.delete': '删除工资记录',
     'salary.void': '作废工资记录',
+    'salary.monthly_deduction': '设置或修改月度控除',
+    'salary.monthly_deduction_remove': '撤销月度控除',
     'salary.submit': '提交工资审核',
     'salary.proxy_create': '代他人新建工资',
     'salary.proxy_update': '代他人修改工资',
@@ -104,6 +107,7 @@ function auditTargetLabel(targetType: string) {
     salary: '工资记录',
     salary_record: '工资记录',
     salary_batch: '工资批次',
+    monthly_deduction: '月度控除',
     recurring_rule: '自动规律',
     session: '登录',
     setting: '系统设置',

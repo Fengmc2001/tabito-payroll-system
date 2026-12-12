@@ -1,11 +1,13 @@
 'use client';
 
 import { RecordDetailsButton } from './RecordDetailsButton';
+import { DeductionSummary } from './SalaryDeduction';
 import { NumberInput, TravelFields } from './PayrollInputs';
 import { DateInput } from './DateInput';
 import { TimeInput } from './TimeInput';
 import { PayrollReminder } from './PayrollReminder';
-import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
+import { PayrollMonthPicker } from './PayrollMonthPicker';
+import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { FileNameInput, Field, FormSection, StatusMessage, invalidFormControlMessage } from './form-controls';
 import { useFeedback, useModalFocus, useUnsavedChanges, useUploadTracker } from './interaction-guards';
 import { apiRequest } from '../lib/api-client';
@@ -21,6 +23,8 @@ import {
   cloneAsDraft,
   currentMonth,
   defaultPayrollMonth,
+  MonthlyDeduction,
+  monthlySettlement,
   createRecord,
   emptyCurrencyAmounts,
   formatHours,
@@ -52,7 +56,9 @@ export const REST_OPTIONS = Array.from({ length: 289 }, (_, index) => {
 
 export function SalaryWorkspace({
   userId,
+  initialMonth,
   records,
+  monthlyDeductions,
   onSave,
   onDelete,
   onApply,
@@ -61,7 +67,9 @@ export function SalaryWorkspace({
   embedded = false,
 }: {
   userId: string;
+  initialMonth?: string;
   records: SalaryRecord[];
+  monthlyDeductions?: MonthlyDeduction[];
   onSave: (record: SalaryRecord) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onApply: (month: string) => Promise<number>;
@@ -70,7 +78,7 @@ export function SalaryWorkspace({
   embedded?: boolean;
 }) {
   const naturalMonth = defaultPayrollMonth();
-  const [month, setMonth] = useState(naturalMonth);
+  const [month, setMonth] = useState(initialMonth ?? naturalMonth);
   const [editing, setEditing] = useState<SalaryRecord | null>(null);
   const [notice, setNotice, noticeRevision] = useFeedback();
   const [noticeTone, setNoticeTone] = useState<'success' | 'error' | 'info'>('info');
@@ -96,7 +104,8 @@ export function SalaryWorkspace({
   const pending = currentRecords.filter((record) => record.status === 2);
   const approved = currentRecords.filter((record) => record.status === 3);
   const rejected = currentRecords.filter((record) => record.status === 4);
-  const summary = useMemo(() => summarize(currentRecords), [currentRecords]);
+  const deduction = monthlyDeductions?.find(item => item.month === month && item.userId === userId);
+  const summary = summarize(currentRecords, deduction);
   const systemRecords = systemDeclaredRecords(records);
 
   const openNewRecord = () => {
@@ -188,18 +197,19 @@ export function SalaryWorkspace({
           {embedded ? <h2 className="workspace-panel-title">本人申报</h2> : <h1>本期工资申报</h1>}
         </div>
         <div className="heading-actions">
-          <label className="month-picker"><span>申报月份</span><input type="month" value={month} onChange={(event) => setMonth(monthIsValid(event.target.value) ? event.target.value : naturalMonth)} /></label>
+          <PayrollMonthPicker userId={userId} month={month} onChange={setMonth} />
           <button type="button" className="secondary-button" disabled={busy} onClick={refresh}>刷新状态</button>
           <button type="button" className="secondary-button" disabled={busy} onClick={openNewRecord}>+ 新建工资记录</button>
           <button type="button" className="primary-button" disabled={busy} onClick={apply}>{busy ? '处理中…' : '提交本期记录'}</button>
         </div>
       </div>
 
+      <DeductionSummary deduction={deduction} records={approved} />
       <div className="summary-grid summary-grid--five">
-        <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} />} />
+        <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} records={approved} />} />
         <SummaryCard label="未提交" value={<CurrencyAmountsView amounts={summary.draft} />} tone="draft" />
         <SummaryCard label="待审核" value={<CurrencyAmountsView amounts={summary.pending} />} tone="pending" />
-        <SummaryCard label="已通过" value={<CurrencyAmountsView amounts={summary.approved} />} tone="approved" />
+        <SummaryCard label="已通过实发" value={<CurrencyAmountsView amounts={summary.approved} records={approved} />} tone="approved" />
         <SummaryCard label="已驳回" value={<CurrencyAmountsView amounts={summary.rejected} />} tone="rejected" />
       </div>
 
@@ -208,7 +218,7 @@ export function SalaryWorkspace({
       {systemRecords.length > 0 && (
         <section className="salary-record-section salary-record-section--system" aria-labelledby="salary-system-records-title">
           <div className="salary-record-section__heading">
-            <div><h2 id="salary-system-records-title">系统自动申报 · 只读</h2><CurrencyAmountsView amounts={sumAmounts(systemRecords)} /></div>
+            <div><h2 id="salary-system-records-title">系统自动申报 · 只读</h2><CurrencyAmountsView amounts={sumAmounts(systemRecords)} records={systemRecords} /></div>
             <span>{systemRecords.length} 条</span>
           </div>
           <p className="salary-system-records__note">
@@ -226,7 +236,7 @@ export function SalaryWorkspace({
       <div className="salary-status-sections">
         <SalaryStatusSection tone="pending" title="待审核" records={pending} onCopy={copy} onReopen={reopen} lockSystemRecords />
         <SalaryStatusSection tone="rejected" title="已驳回" records={rejected} onCopy={copy} onReopen={reopen} lockSystemRecords />
-        <SalaryStatusSection tone="approved" title="已通过" records={approved} onCopy={copy} lockSystemRecords />
+        <SalaryStatusSection tone="approved" title="已通过" deduction={deduction} records={approved} onCopy={copy} lockSystemRecords />
       </div>
 
       {editing && (
@@ -245,12 +255,13 @@ export function SalaryWorkspace({
   );
 }
 
-export function SalaryHistory({ records }: { records: SalaryRecord[] }) {
+export function SalaryHistory({ records, monthlyDeductions }: { records: SalaryRecord[]; monthlyDeductions?: MonthlyDeduction[] }) {
   const [month, setMonth] = useState(currentMonth);
   const approved = records
     .filter((record) => record.status === 3 && record.workDate.startsWith(month))
     .sort((left, right) => right.workDate.localeCompare(left.workDate));
-  const totalSalary = sumAmounts(approved);
+  const deduction = monthlyDeductions?.find(item => item.month === month);
+  const totalSalary = monthlySettlement(approved, deduction).net;
   const { workHours: totalHours, restHours: totalRest } = sumWorkTime(approved);
 
   return (
@@ -266,8 +277,9 @@ export function SalaryHistory({ records }: { records: SalaryRecord[] }) {
         </label>
       </div>
 
+      <DeductionSummary deduction={deduction} records={approved} />
       <div className="summary-grid summary-grid--three">
-        <SummaryCard label="审核通过工资" value={<CurrencyAmountsView amounts={totalSalary} />} tone="approved" />
+        <SummaryCard label="已通过实发" value={<CurrencyAmountsView amounts={totalSalary} records={approved} />} tone="approved" />
         <SummaryCard label="劳动时间" value={`${formatHours(totalHours)} 小时`} />
         <SummaryCard label="休息时间" value={`${formatHours(totalRest)} 小时`} />
       </div>
@@ -322,6 +334,16 @@ export function SummaryCard({
   );
 }
 
+function SalaryText({ value }: { value: string }) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return <span className="muted-text">—</span>;
+  if (text.length <= 80 && text.split('\n').length <= 4) return <span>{text}</span>;
+  return <details className="salary-text-more">
+    <summary><span>{Array.from(text).slice(0, 60).join('')}…</span></summary>
+    <span>{text}</span>
+  </details>;
+}
+
 export function SalaryTable({
   records,
   onEdit,
@@ -354,10 +376,12 @@ export function SalaryTable({
         <thead>
           <tr>
             <th>日期</th>
+            <th>工作收入</th>
+            <th>工作内容</th>
+            <th>备注</th>
             <th>工作负责人</th>
             <th>工作所属部门</th>
             <th>计费方式</th>
-            <th>工作收入</th>
             <th>状态</th>
             <th>详情</th>{hasActions && <th>操作</th>}
           </tr>
@@ -368,10 +392,15 @@ export function SalaryTable({
             return (
               <tr key={record.id}>
                 <td data-label="日期">{record.workDate}</td>
+                <td data-label="工作收入">
+                  <Money amount={record.finalSalary} currency={record.currency} />
+                  <LessonForecastTag record={record} hint="点详情看怎么算的" />
+                </td>
+                <td data-label="工作内容" className="salary-text"><SalaryText value={record.workContent} /></td>
+                <td data-label="备注" className="salary-text"><SalaryText value={record.memo} /></td>
                 <td data-label="负责人">{record.checkUser || '-'}</td>
                 <td data-label="部门">{getDepartmentLabel(record.departmentKey, record.departmentLabel)}</td>
                 <td data-label="计费方式">{getApplyTypeLabel(record.applyType)}</td>
-                <td data-label="工作收入"><Money amount={record.finalSalary} currency={record.currency} /><LessonForecastTag record={record} hint="点详情看怎么算的" /></td>
                 <td data-label="状态">
                   <span className={`status-badge status-badge--${status.tone}`}>{status.label}</span>
                   {record.auditMemo && <small className="salary-audit-note">{record.auditMemo}</small>}
@@ -394,6 +423,7 @@ export function SalaryTable({
 }
 
 export function SalaryStatusSection({
+  deduction,
   tone,
   title,
   records,
@@ -401,6 +431,7 @@ export function SalaryStatusSection({
   onReopen,
   lockSystemRecords = false,
 }: {
+  deduction?: MonthlyDeduction | null;
   tone: 'pending' | 'approved' | 'rejected';
   title: string;
   records: SalaryRecord[];
@@ -408,10 +439,11 @@ export function SalaryStatusSection({
   onReopen?: (record: SalaryRecord) => void;
   lockSystemRecords?: boolean;
 }) {
+  const adjusted = tone === 'approved' && deduction && deduction.amount > 0;
   return (
     <section className={`salary-record-section salary-record-section--${tone}`}>
       <div className="salary-record-section__heading">
-        <div><h2>{title}</h2><CurrencyAmountsView amounts={sumAmounts(records)} /></div>
+        <div><h2>{title}{adjusted ? ' · 实发' : ''}</h2><CurrencyAmountsView amounts={adjusted ? monthlySettlement(records, deduction).net : sumAmounts(records)} records={records} /></div>
         <span>{records.length} 条</span>
       </div>
       <SalaryTable
@@ -643,21 +675,21 @@ export function SalaryRecordDialog({
   );
 }
 
-export function summarize(records: SalaryRecord[]) {
+export function summarize(records: SalaryRecord[], deduction?: MonthlyDeduction | null) {
+  const { net, applied } = monthlySettlement(records, deduction);
   return records.reduce(
     (summary, record) => {
       summary.total[record.currency] += record.finalSalary;
       if (record.status === 1) summary.draft[record.currency] += record.finalSalary;
       if (record.status === 2) summary.pending[record.currency] += record.finalSalary;
-      if (record.status === 3) summary.approved[record.currency] += record.finalSalary;
       if (record.status === 4) summary.rejected[record.currency] += record.finalSalary;
       return summary;
     },
     {
-      total: emptyCurrencyAmounts(),
+      total: { JPY: -applied.JPY, CNY: -applied.CNY },
       draft: emptyCurrencyAmounts(),
       pending: emptyCurrencyAmounts(),
-      approved: emptyCurrencyAmounts(),
+      approved: net,
       rejected: emptyCurrencyAmounts(),
     },
   );

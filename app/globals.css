@@ -434,6 +434,11 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 .review-system-tag { display: block; margin-top: 2px; color: var(--xly-muted); font-size: 12px; white-space: nowrap; }
 
 .landing-card__intro {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
   padding: 42px 42px 33px;
   background: linear-gradient(119deg, #f3f6fd, #fff);
 }
@@ -628,6 +633,35 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 .history-workspace__heading { margin-bottom: 25px; }
 .month-picker { display: grid; gap: 5px; color: #596783; font-size: 12px; font-weight: 700; }
 .month-picker input { width: 150px; min-height: 38px; }
+.payroll-month-field { position: relative; min-width: 0; }
+.payroll-month-hint {
+  position: absolute;
+  z-index: 18;
+  top: calc(100% + 10px);
+  width: min(265px, calc(100vw - 60px));
+  border-radius: 9px;
+  padding: 12px 15px;
+  color: #ecf1ff;
+  background: var(--xly-navy);
+  box-shadow: 0 5px 18px #14254a26;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.payroll-month-hint strong { display: block; color: white; font-size: 14px; margin-bottom: 2px; }
+.payroll-month-hint::before {
+  position: absolute;
+  content: '';
+  left: var(--tip-arrow);
+  top: -5px;
+  height: 10px;
+  width: 10px;
+  transform: translateX(-50%) rotate(45deg);
+  background: inherit;
+}
+.payroll-month-hint.is-above { top: auto; bottom: calc(100% + 10px); }
+.payroll-month-hint.is-above::before { top: auto; bottom: -5px; }
+.payroll-month-hint.is-beside { top: 50%; transform: translateY(-50%); }
+.payroll-month-hint.is-beside::before { top: calc(50% + 5px); left: 100%; }
 .history-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .history-item { min-width: 0; overflow-wrap: anywhere; border: 1px solid var(--xly-border); border-radius: 7px; padding: 20px; }
 .history-item__topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
@@ -738,7 +772,6 @@ input:disabled { color: var(--xly-muted); background: #f4f6fa; }
 .time-input__popover { position: absolute; z-index: 35; top: calc(100% + 5px); left: 0; width: min(240px, calc(100vw - 60px)); max-width: 100%; min-width: min(180px, 100%); padding: 12px; border: 1px solid var(--xly-border); border-radius: 5px; background: #fff; box-shadow: 0 8px 24px #192c5025; }
 .time-input__parts { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; margin-bottom: 10px; }
 .time-input__parts select { min-width: 0; width: 100%; }
-.time-input__label { display: none; }
 .time-input__popover .primary-button { width: 100%; }
 .review-workspace .heading-actions { align-items: flex-end; }
 .review-workspace .summary-card strong > .currency-totals > span { font-size: 16px; }
@@ -1398,8 +1431,6 @@ input, select, textarea { max-width: 100%; min-width: 0; }
   .app-sidebar { grid-template-columns: minmax(0, 1fr) auto; }
   .app-nav { min-width: 0; max-width: calc(100% + 12px); }
   .heading-actions, .row-actions, .section-heading-inline, .filter-bar { flex-wrap: wrap; }
-  .calendar-session-row .time-input__popover { position: fixed; top: 50%; left: 50%; width: min(280px, calc(100vw - 32px)); max-width: calc(100vw - 32px); min-width: 0; transform: translate(-50%, -50%); }
-  .calendar-session-row .time-input__label { display: block; margin: 0 0 10px; font-size: 14px; font-weight: 700; }
 }
 @media (max-width: 640px) {
   .content-card { padding: 18px 14px; }
@@ -1481,4 +1512,81 @@ input, select, textarea { max-width: 100%; min-width: 0; }
   .platform-subsidy-table td { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; padding: 5px 0; text-align: right; }
   .platform-subsidy-table td::before { content: attr(data-label); flex: none; color: var(--xly-muted); font-size: 12px; font-weight: 600; text-align: left; }
   .platform-subsidy-table td .salary-audit-note { text-align: right; }
+}
+
+/* Mobile time selection sits above both scrolling salary dialogs and batch forms. */
+.time-input__trigger, .time-picker button { -webkit-tap-highlight-color: transparent; }
+.time-input__trigger:active, .time-input__trigger[aria-expanded=true] { border-color: var(--xly-blue); background: #f5f7fc; }
+.time-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  background: rgb(12 23 48 / 35%);
+  overscroll-behavior: contain;
+  overflow: auto;
+}
+.time-picker {
+  width: min(100%, 368px);
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--xly-border);
+  border-radius: 12px;
+  padding: 10px 12px 14px;
+  background: var(--xly-surface);
+  box-shadow: 0 12px 40px rgb(8 15 35 / 20%);
+  color: var(--xly-navy-deep);
+}
+.time-picker header { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.time-picker strong { margin-right: auto; font-size: 17px; }
+.time-picker__columns { display: grid; gap: 12px; }
+.time-picker p { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #56637e; }
+.time-picker__hours, .time-picker__times { display: grid; gap: 4px; }
+.time-picker__hours { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.time-picker__times { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.time-picker button {
+  appearance: none;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--xly-navy);
+  background: #f5f7fc;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  touch-action: manipulation;
+}
+.time-picker__times button, .time-picker header button { background: #eaf0fb; font-weight: 600; }
+.time-picker header button { padding-inline: 10px; }
+.time-picker button.time-picker__cancel { color: var(--xly-blue); background: transparent; font-size: 15px; }
+.time-picker button[aria-pressed=true], .time-picker button:active { color: white; background: var(--xly-navy); }
+@media (max-width: 340px) {
+  .time-picker__hours { column-gap: 2px; }
+}
+@media (min-width: 560px) and (max-height: 540px) {
+  .time-picker { width: min(100%, 660px); }
+  .time-picker__columns { grid-template-columns: 1.4fr 1fr; }
+  .time-picker__times { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Keep the date, amount and narrative at the leading edge of the scrollable table. */
+.salary-table td.salary-text {
+  min-width: 14em;
+  max-width: 23em;
+  width: 19em;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.salary-text-more summary { cursor: pointer; list-style: none; }
+.salary-text-more summary::-webkit-details-marker { display: none; }
+.salary-text-more summary::after { content: '展开全文'; color: var(--xly-blue); font-weight: 600; font-size: 12px; }
+.salary-text-more summary span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.salary-text-more[open] summary span { display: none; }
+.salary-text-more[open] summary::after { content: '收起'; }
+@media (max-width: 640px) {
+  .salary-table td.salary-text { width: 15em; min-width: 13em; }
 }

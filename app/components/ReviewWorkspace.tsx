@@ -12,9 +12,12 @@ import {
   AuditLogItem,
   CurrencyAmounts,
   ReviewSalaryItem,
+  SalaryRecord,
   SalaryStatus,
   defaultPayrollMonth,
   emptyCurrencyAmounts,
+  MonthlyDeduction,
+  approvedPayment,
 } from '../lib/payroll';
 import { AuditTrailPanel, CurrencyAmountsView } from './payroll-ui';
 import { StatusMessage } from './form-controls';
@@ -23,6 +26,7 @@ type Filter = 'all' | 'pending' | 'approved' | 'rejected' | 'voided';
 
 export function ReviewWorkspace({ administrator = false }: {administrator?: boolean}) {
   const [items, setItems] = useState<ReviewSalaryItem[]>([]);
+  const [deductions, setDeductions] = useState<MonthlyDeduction[]>([]);
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [filter, setFilter] = useState<Filter>('all');
   const archiveMode = administrator && filter === 'voided';
@@ -44,11 +48,12 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
     setLoading(true);
     try {
       const [reviewResult, logResult] = await Promise.all([
-        apiRequest<{ items: ReviewSalaryItem[] }>(archiveMode ? '/api/review/salary-records?status=5' : '/api/review/salary-records'),
+        apiRequest<{ items: ReviewSalaryItem[]; monthlyDeductions?: MonthlyDeduction[] }>(archiveMode ? '/api/review/salary-records?status=5' : '/api/review/salary-records'),
         apiRequest<{ logs: AuditLogItem[] }>('/api/audit/recent'),
       ]);
       if (requestRevision.current === revision) {
         setItems(reviewResult.items);
+        setDeductions(reviewResult.monthlyDeductions ?? []);
         setLogs(logResult.logs);
         setSelectedUserId((current) => current && !reviewResult.items.some((item) => item.user.id === current) ? '' : current);
         if (clearMessage) setMessage('');
@@ -70,11 +75,12 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
     const revision = requestRevision.current + 1;
     requestRevision.current = revision;
     void Promise.all([
-      apiRequest<{ items: ReviewSalaryItem[] }>(archiveMode ? '/api/review/salary-records?status=5' : '/api/review/salary-records'),
+      apiRequest<{ items: ReviewSalaryItem[]; monthlyDeductions?: MonthlyDeduction[] }>(archiveMode ? '/api/review/salary-records?status=5' : '/api/review/salary-records'),
       apiRequest<{ logs: AuditLogItem[] }>('/api/audit/recent'),
     ]).then(([reviewResult, logResult]) => {
       if (requestRevision.current === revision) {
         setItems(reviewResult.items);
+        setDeductions(reviewResult.monthlyDeductions ?? []);
         setLogs(logResult.logs);
         setMessage('');
       }
@@ -106,6 +112,7 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
     approved: summarize(accountMonthItems, 3),
     rejected: summarize(accountMonthItems, 4),
   }), [accountMonthItems]);
+  const payment = useMemo(() => approvedPayment(totals.approved.records, deductions), [totals, deductions]);
   const interactionLocked = loading || Boolean(busyId);
 
   const review = async (item: ReviewSalaryItem, decision: 'approve' | 'reject', auditMemo = ''): Promise<ReviewFailure|null> => {
@@ -156,7 +163,7 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
 
       {!archiveMode && <div className="summary-grid summary-grid--three">
         <ReviewSummary label={`待审核 · ${totals.pending.count} 条`} amounts={totals.pending.amounts} tone="pending" />
-        <ReviewSummary label={`已通过 · ${totals.approved.count} 条`} amounts={totals.approved.amounts} tone="approved" />
+        <ReviewSummary label={`${administrator ? '已通过实发' : '已通过原额'} · ${totals.approved.count} 条`} amounts={payment.approvedAmounts} records={totals.approved.records} tone="approved" />
         <ReviewSummary label={`已驳回 · ${totals.rejected.count} 条`} amounts={totals.rejected.amounts} tone="rejected" />
       </div>}
 
@@ -189,14 +196,15 @@ export function ReviewWorkspace({ administrator = false }: {administrator?: bool
   );
 }
 
-function ReviewSummary({ label, amounts, tone }: { label: string; amounts: CurrencyAmounts; tone: 'pending' | 'approved' | 'rejected' }) {
-  return <div className={`summary-card summary-card--${tone}`}><span>{label}</span><strong><CurrencyAmountsView amounts={amounts} /></strong></div>;
+function ReviewSummary({ label, amounts, tone, records }: { records?: SalaryRecord[]; label: string; amounts: CurrencyAmounts; tone: 'pending' | 'approved' | 'rejected' }) {
+  return <div className={`summary-card summary-card--${tone}`}><span>{label}</span><strong><CurrencyAmountsView amounts={amounts} records={records} /></strong></div>;
 }
 
 function summarize(items: ReviewSalaryItem[], status: SalaryStatus) {
   const selected = items.filter((item) => item.record.status === status);
   return {
     count: selected.length,
+    records: selected.map(item => item.record),
     amounts: selected.reduce((amounts, item) => {
       amounts[item.record.currency] += item.record.finalSalary;
       return amounts;
