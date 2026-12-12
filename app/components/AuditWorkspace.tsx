@@ -61,8 +61,8 @@ export function AuditWorkspace() {
       <StatusMessage message={message} eventId={feedbackRevision} tone="error" />
       {loading ? <div className="empty-state">正在加载…</div> : overview && loadedScope === month + ':' + userId && <>
         <div className="summary-grid summary-grid--three audit-primary-grid">
-          <AuditMetric label={`${overview.month} 已通过`} amounts={overview.monthSummary.approvedAmounts} tone="approved" important />
-          <AuditMetric label={`${overview.year} 年已通过`} amounts={overview.yearSummary.approvedAmounts} tone="approved" important />
+          <AuditMetric label={`${overview.month} 已通过实发`} amounts={overview.monthSummary.approvedAmounts} deductions={overview.monthSummary.deductionAmounts} tone="approved" important />
+          <AuditMetric label={`${overview.year} 年已通过实发`} amounts={overview.yearSummary.approvedAmounts} deductions={overview.yearSummary.deductionAmounts} tone="approved" important />
           <div className="summary-card"><span>当月记录</span><strong>{overview.monthSummary.recordCount} 条</strong></div>
         </div>
         <div className="summary-grid summary-grid--two">
@@ -70,9 +70,9 @@ export function AuditWorkspace() {
           <AuditMetric label="当月已驳回" amounts={overview.monthSummary.rejectedAmounts} tone="rejected" />
         </div>
 
-        <section className="detail-section"><h3>{overview.year} 年逐月工资</h3>{activeMonthlySummaries.length === 0 ? <div className="empty-state">暂无工资记录。</div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>月份</th><th>记录</th><th>已申报</th><th>待审</th><th className="table-priority">已通过</th><th>已驳回</th></tr></thead><tbody>{activeMonthlySummaries.map((summary) => <tr key={summary.month}><td>{summary.month}</td><td>{summary.recordCount}</td><td><CurrencyAmountsView amounts={summary.submittedAmounts} /></td><td><CurrencyAmountsView amounts={summary.pendingAmounts} /></td><td className="table-priority"><CurrencyAmountsView amounts={summary.approvedAmounts} /></td><td><CurrencyAmountsView amounts={summary.rejectedAmounts} /></td></tr>)}</tbody></table></div>}</section>
+        <section className="detail-section"><h3>{overview.year} 年逐月工资</h3>{activeMonthlySummaries.length === 0 ? <div className="empty-state">暂无工资记录。</div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>月份</th><th>记录</th><th>已申报</th><th>待审</th><th className="table-priority">已通过实发</th><th>已驳回</th></tr></thead><tbody>{activeMonthlySummaries.map((summary) => <tr key={summary.month}><td>{summary.month}</td><td>{summary.recordCount}</td><td><CurrencyAmountsView amounts={summary.submittedAmounts} /></td><td><CurrencyAmountsView amounts={summary.pendingAmounts} /></td><td className="table-priority"><CurrencyAmountsView amounts={summary.approvedAmounts} deductions={summary.deductionAmounts} /></td><td><CurrencyAmountsView amounts={summary.rejectedAmounts} /></td></tr>)}</tbody></table></div>}</section>
 
-        <section className="detail-section"><h3>{overview.month} 部门支出</h3>{overview.departmentSummaries.length === 0 ? <div className="empty-state">该月份暂无已提交记录。</div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>工作所属部门</th><th>记录</th><th>申报金额</th><th className="table-priority">已审批支出</th></tr></thead><tbody>{overview.departmentSummaries.map((item) => <tr key={item.departmentLabel}><td>{item.departmentLabel}</td><td>{item.recordCount}</td><td><CurrencyAmountsView amounts={item.submittedAmounts} /></td><td className="table-priority"><CurrencyAmountsView amounts={item.approvedAmounts} /></td></tr>)}</tbody></table></div>}</section>
+        <section className="detail-section"><h3>{overview.month} 部门支出（按申报归属统计原额）</h3>{overview.departmentSummaries.length === 0 ? <div className="empty-state">该月份暂无已提交记录。</div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>工作所属部门</th><th>记录</th><th>申报金额</th><th className="table-priority">已通过原额</th></tr></thead><tbody>{overview.departmentSummaries.map((item) => <tr key={item.departmentLabel}><td>{item.departmentLabel}</td><td>{item.recordCount}</td><td><CurrencyAmountsView amounts={item.submittedAmounts} /></td><td className="table-priority"><CurrencyAmountsView amounts={item.approvedAmounts} deductions={item.deductionAmounts} /></td></tr>)}</tbody></table></div>}</section>
 
         <AuditTrailPanel logs={overview.recentLogs} />
         {userId && <AuditTrailPanel logs={overview.accountLogs} title={`${overview.employees.find((employee) => employee.id === userId)?.displayName ?? '账号'} · ${overview.month} 操作记录`} />}
@@ -81,9 +81,9 @@ export function AuditWorkspace() {
   );
 }
 
-function AuditMetric({ label, amounts, tone, important = false }: { label: string; amounts: CurrencyAmounts; tone?: 'pending' | 'approved' | 'rejected'; important?: boolean }) {
+function AuditMetric({ label, amounts, deductions, tone, important = false }: { label: string; deductions?: CurrencyAmounts; amounts: CurrencyAmounts; tone?: 'pending' | 'approved' | 'rejected'; important?: boolean }) {
   const classes = ['summary-card', tone ? `summary-card--${tone}` : '', important ? 'summary-card--important' : ''].filter(Boolean).join(' ');
-  return <div className={classes}>{important && <CircleDollarSign className="summary-card__icon" size={23} aria-hidden="true" />}<span>{label}</span><strong><CurrencyAmountsView amounts={amounts} /></strong></div>;
+  return <div className={classes}>{important && <CircleDollarSign className="summary-card__icon" size={23} aria-hidden="true" />}<span>{label}</span><strong><CurrencyAmountsView amounts={amounts} deductions={deductions} /></strong></div>;
 }
 
 function errorText(error: unknown) {

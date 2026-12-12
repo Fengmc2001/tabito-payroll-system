@@ -1,5 +1,5 @@
 import {strToU8, zipSync} from 'fflate';
-import {STATUS, effectivePayee, formatJapanDateTime, getApplyTypeLabel, getDepartmentLabel, monthIsValid} from './payroll';
+import {STATUS, monthlySettlement, effectivePayee, formatJapanDateTime, getApplyTypeLabel, getDepartmentLabel, monthIsValid} from './payroll';
 import type {SalaryRecord, TransferSheetRow} from './payroll';
 
 type Cell = string | number;
@@ -22,24 +22,31 @@ export function employeeSheetName(name: string, month: string, used: Set<string>
     if (!used.has(candidate.toLocaleLowerCase())) {used.add(candidate.toLocaleLowerCase()); return candidate;}
   }
 }
-export function payrollExportSheets(rows: TransferSheetRow[], month: string): PayrollExportSheet[] {
+export function payrollExportSheets(rows: TransferSheetRow[], month: string, assignedOnly = false): PayrollExportSheet[] {
   if (!monthIsValid(month)) throw new Error('请选择有效月份。');
+  const label = assignedOnly ? '已通过原额' : '实发';
   const sheets: PayrollExportSheet[] = [{name: '工资总览', overview: true, rows: [
-    [`${month} 工资汇总（已通过金额）`],
-    ['员工姓名', '联系方式', '收款方式', '收款单位', '支店', '收款账号', '账户名', '收款人姓名', '收款人证件号', `${month} 日元 JPY`, `${month} 人民币 CNY`],
+    [`${month} 工资汇总（${label}）`],
+    ['员工姓名', '联系方式', '收款方式', '收款单位', '支店', '收款账号', '账户名', '收款人姓名', '收款人证件号', `${month} ${label}日元 JPY`, `${month} ${label}人民币 CNY`],
   ]}];
   const used = new Set(['工资总览']);
   for (const row of rows) {
     const name = row.user.displayName.trim() || row.user.email;
     const records = (row.records ?? []).filter(record => record.workDate.startsWith(month + '-') && [2, 3, 4].includes(record.status))
       .sort((left, right) => left.workDate.localeCompare(right.workDate) || left.id.localeCompare(right.id));
-    const approved = (currency: 'JPY'|'CNY') => records.filter(record => record.status === 3 && record.currency === currency).reduce((sum, record) => sum + record.finalSalary, 0);
+    const deduction = !assignedOnly && row.deduction?.month === month && row.deduction.userId === row.user.id && row.deduction.amount > 0
+      ? row.deduction : undefined;
+    const { net, applied, remaining } = monthlySettlement(records, deduction);
+    const monthlyInfo: Cell[] = deduction ? [
+      '月度控除', deduction.currency, deduction.amount, '控除理由', deduction.reason,
+      '已控除', applied[deduction.currency], '待控除', remaining,
+    ] : [];
     // Assigned-only reviewers do not receive or export an employee's payment or ID data.
     const p = row.completeProfile ? row.profile : null;
     const payee = p ? effectivePayee(p, name) : null;
-    sheets[0].rows.push([name, p?.tel ?? '', p ? paymentMethodLabel(p.bankType) : '', p?.bankName ?? '', p?.bankBranch ?? '', p?.bankAccountNumber ?? '', p?.bankAccountHolder ?? '', payee?.name ?? '', payee?.idNumber ?? '', approved('JPY'), approved('CNY')]);
+    sheets[0].rows.push([name, p?.tel ?? '', p ? paymentMethodLabel(p.bankType) : '', p?.bankName ?? '', p?.bankBranch ?? '', p?.bankAccountNumber ?? '', p?.bankAccountHolder ?? '', payee?.name ?? '', payee?.idNumber ?? '', net.JPY, net.CNY]);
     sheets.push({name: employeeSheetName(name, month, used), currencyColumn: 1, amountColumn: 2, rows: [
-      [`${name} · ${month} 工资明细`, '', '', '日元 JPY 已通过', approved('JPY'), '人民币 CNY 已通过', approved('CNY')],
+      [`${name} · ${month} 工资明细`, '', '', `日元 JPY ${label}`, net.JPY, `人民币 CNY ${label}`, net.CNY, ...monthlyInfo],
       ['员工姓名', '币种', '申报金额（含补贴）', '状态', '工作日期', '工作内容', '部门', '工作负责人', '指定审核员', '计费方式', '单价', '数量', '开始时间', '结束时间', '计薪工时', '休息时间（小时）', '交通起点', '交通终点', '交通费', '餐补', '杂费', '备注', '审批时间', '审核备注'],
       ...records.map(record => detailRow(name, record)),
     ]});
@@ -63,7 +70,7 @@ function columnName(index: number) {
 function worksheet(sheet: PayrollExportSheet) {
   const width = Math.max(...sheet.rows.map(row => row.length));
   const widths = sheet.overview ? [23, 27, 20, 25, 18, 29, 24, 23, 34, 24, 26]
-    : [23, 18, 23, 14, 16, 36, 16, 23, 32, 16, 16, 12, 14, 14, 16, 22, 23, 23, 16, 16, 16, 36, 25, 36];
+    : [23, 18, 23, 14, 16, 36, 16, 23, 32, 16, 16, 40, 14, 14, 16, 22, 23, 23, 16, 16, 16, 36, 25, 36];
   const body = sheet.rows.map((row, index) => `<row r="${index + 1}"${index === 0 ? ' ht="32" customHeight="1"' : index === 1 ? ' ht="36" customHeight="1"' : ''}>${row.map((value, column) => {
     const style = index === 0 ? 5 : index === 1 ? 1 : sheet.overview && column === 9 ? 2 : sheet.overview && column === 10 ? 3
       : (column === sheet.currencyColumn || column === sheet.amountColumn) ? (row[sheet.currencyColumn!] === '人民币 CNY' ? 3 : 2) : typeof value === 'string' ? 4 : 0;
@@ -74,8 +81,8 @@ function worksheet(sheet: PayrollExportSheet) {
   }).join('')}</row>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${widths.map((value, index) => `<col min="${index + 1}" max="${index + 1}" width="${value}" customWidth="1"/>`).join('')}</cols><sheetData>${body}</sheetData><autoFilter ref="A2:${columnName(width - 1)}${Math.max(2, sheet.rows.length)}"/><mergeCells count="1"><mergeCell ref="A1:${sheet.overview ? columnName(width - 1) : 'C'}1"/></mergeCells></worksheet>`;
 }
-export function buildPayrollWorkbook(rows: TransferSheetRow[], month: string) {
-  const sheets = payrollExportSheets(rows, month);
+export function buildPayrollWorkbook(rows: TransferSheetRow[], month: string, assignedOnly = false) {
+  const sheets = payrollExportSheets(rows, month, assignedOnly);
   const files: Record<string, Uint8Array> = {};
   const add = (path: string, content: string) => {files[path] = strToU8(content);};
   const ns = 'http://schemas.openxmlformats.org/package/2006/relationships';

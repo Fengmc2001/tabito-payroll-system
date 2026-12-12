@@ -67,6 +67,20 @@ export const payrollSalaryRecords = sqliteTable('payroll_salary_records', {
   index('idx_payroll_salary_currency_status_date').on(table.currency, table.status, table.workDate),
 ]);
 
+// One deduction per employee and month. A zero amount preserves the version after removal.
+export const payrollMonthlyDeductions = sqliteTable('payroll_monthly_deductions', {
+  userId: text('user_id').notNull(),
+  month: text('month').notNull(),
+  currency: text('currency', { enum: ['JPY', 'CNY'] }).notNull(),
+  amount: integer('amount').notNull(),
+  reason: text('reason').notNull(),
+  updatedBy: text('updated_by').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.userId, table.month] }),
+  index('idx_payroll_monthly_deductions_month').on(table.month),
+]);
+
 export const payrollDepartments = sqliteTable('payroll_departments', {
   id: text('id').primaryKey(),
   label: text('label').notNull(),

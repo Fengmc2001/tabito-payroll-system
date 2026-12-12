@@ -15,7 +15,7 @@ const browser = await chromium.launch({headless: true, ...(process.env.PAYROLL_T
 const failures = [];
 mkdirSync('.local/october-qa/screens', {recursive: true});
 async function api(context, path, method = 'GET', body, expected = 200) {
-  const response = await context.request.fetch(base + path, {method, headers: {origin: base}, ...(body === undefined ? {} : {data: body})});
+  const response = await context.request.fetch(base + path, {method, headers: {origin: new URL(base).origin}, ...(body === undefined ? {} : {data: body})});
   const result = await response.json();
   equal(response.status(), expected, `${method} ${path}: ${JSON.stringify(result)}`);
   return result;

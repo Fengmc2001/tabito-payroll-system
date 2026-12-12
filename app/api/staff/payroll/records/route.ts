@@ -1,6 +1,7 @@
 import {
   errorResponse,
   json,
+  listMonthlyDeductions,
   listProxySalaryRecords,
   requireSession,
   saveProxySalaryRecord,
@@ -11,7 +12,11 @@ export async function GET(request: Request) {
   try {
     const actor = await requireSession(request);
     const params = new URL(request.url).searchParams;
-    return json({ records: await listProxySalaryRecords(actor, params.get('userId') ?? '', params.get('month') ?? '') });
+    const userId = params.get('userId') ?? '';
+    const month = params.get('month') ?? '';
+    const records = await listProxySalaryRecords(actor, userId, month);
+    const [deduction] = await listMonthlyDeductions(actor, userId, month);
+    return json({ records, deduction: deduction ?? null });
   } catch (error) {
     return errorResponse(error);
   }

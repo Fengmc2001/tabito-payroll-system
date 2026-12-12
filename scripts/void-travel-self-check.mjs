@@ -9,7 +9,7 @@ if (!base || base !== fixture.base || !['127.0.0.1','localhost'].includes(new UR
 let checks = 0;
 const ok = (value, message) => {assert.ok(value, message); checks++;};
 async function req(path, actor, method = 'GET', body, status = 200) {
-  const response = await fetch(base + path, {method, headers:{origin:base, ...(actor?.cookie ? {cookie:actor.cookie} : {}), ...(body && !(body instanceof FormData) ? {'content-type':'application/json'} : {})}, body:body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body)});
+  const response = await fetch(base + path, {method, headers:{origin: new URL(base).origin, ...(actor?.cookie ? {cookie:actor.cookie} : {}), ...(body && !(body instanceof FormData) ? {'content-type':'application/json'} : {})}, body:body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body)});
   const data = await response.json(); assert.equal(response.status, status, `${method} ${path}: ${JSON.stringify(data)}`); checks++;
   return {...data, cookie:response.headers.get('set-cookie')?.split(';')[0]};
 }
@@ -81,7 +81,7 @@ await req('/api/salary-records/'+paid.id+'/void',reviewer,'POST',payload,403);
 await req('/api/salary-records/'+paid.id+'/void',admin,'POST',{...payload,reason:' '},400);
 await req('/api/salary-records/'+paid.id+'/void',admin,'POST',{...payload,paymentChecked:false},400);
 await req('/api/salary-records/'+paid.id+'/void',admin,'POST',{...payload,expectedUpdatedAt:'stale'},409);
-const race=await Promise.all([req('/api/salary-records/'+paid.id+'/void',admin,'POST',payload), fetch(base+'/api/review/salary-records/'+paid.id,{method:'PATCH',headers:{origin:base,cookie:admin.cookie,'content-type':'application/json'},body:JSON.stringify({decision:'reject',auditMemo:'stale review',expectedUpdatedAt:paid.updatedAt})})]);
+const race=await Promise.all([req('/api/salary-records/'+paid.id+'/void',admin,'POST',payload), fetch(base+'/api/review/salary-records/'+paid.id,{method:'PATCH',headers:{origin: new URL(base).origin,cookie:admin.cookie,'content-type':'application/json'},body:JSON.stringify({decision:'reject',auditMemo:'stale review',expectedUpdatedAt:paid.updatedAt})})]);
 ok(race[1].status===409,'concurrent stale review cannot overwrite void');
 const after=await approvedTotals();ok(before.JPY-after.JPY===paid.finalSalary && before.CNY===after.CNY,'void subtracts only its own currency from approved totals');
 const archived=await history(paid);ok(archived.record.statusBeforeVoid===3 && archived.history.some(h=>h.action==='salary.approve') && archived.record.attachments.includes(file),'approved snapshot and attachment survive');

@@ -139,10 +139,13 @@ const saveProxy = actualFunction('saveProxySalaryRecord', {
   requireSubmittableProfile() {},
   recordFromRow: (row) => JSON.parse(row.data_json),
   actorDisplayName: async () => '测试审核员',
-  sanitizeSalaryRecord: async () => {
-    db.prepare("UPDATE payroll_users SET status = 'disabled' WHERE id = 'other-user'").run();
-    return { ...proxyExisting, finalSalary: 800, updatedAt: '2030-01-01T00:00:00Z' };
-  },
+  sanitizeSalaryDraft: actualFunction('sanitizeSalaryDraft', {
+    ApiError: LocalApiError,
+    sanitizeSalaryRecord: async () => {
+      db.prepare("UPDATE payroll_users SET status = 'disabled' WHERE id = 'other-user'").run();
+      return { ...proxyExisting, finalSalary: 800, updatedAt: '2030-01-01T00:00:00Z' };
+    },
+  }),
   newId: () => 'regression-audit-' + ++auditSequence,
   changedSalaryAuditStatement: changedAudit,
   conditionalSalaryFileReferenceStatements: conditionalReferences,

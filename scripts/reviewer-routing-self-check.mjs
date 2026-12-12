@@ -9,7 +9,7 @@ if (!base || fixture.base !== base || !['localhost','127.0.0.1'].includes(new UR
 let checks = 0;
 const equal = (actual, expected, label) => {assert.deepEqual(actual, expected, label); checks++;};
 async function req(path, actor, method='GET', body, status=200) {
-  const response = await fetch(base+path,{method,headers:{origin:base,...(actor?.cookie?{cookie:actor.cookie}:{}),...(body && !(body instanceof FormData)?{'content-type':'application/json'}:{})},body:body instanceof FormData?body:body===undefined?undefined:JSON.stringify(body)});
+  const response = await fetch(base+path,{method,headers:{origin: new URL(base).origin,...(actor?.cookie?{cookie:actor.cookie}:{}),...(body && !(body instanceof FormData)?{'content-type':'application/json'}:{})},body:body instanceof FormData?body:body===undefined?undefined:JSON.stringify(body)});
   const data = await response.json(); equal(response.status,status,`${method} ${path}: ${JSON.stringify(data)}`);
   return {...data,cookie:response.headers.get('set-cookie')?.split(';')[0]};
 }

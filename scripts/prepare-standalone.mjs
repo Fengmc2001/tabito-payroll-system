@@ -18,7 +18,11 @@ mkdirSync(release, { recursive: true });
 cpSync(standalone, release, { recursive: true, verbatimSymlinks: true });
 cpSync(path.join(root, '.next', 'static'), path.join(release, '.next', 'static'), { recursive: true });
 cpSync(path.join(root, 'public'), path.join(release, 'public'), { recursive: true });
-for (const required of ['server.js', 'package.json', '.next/BUILD_ID', 'node_modules/better-sqlite3/package.json']) {
+// Ship the one-time upgrade for existing 0009 SQLite installations outside public/.
+const deductionMigration = 'drizzle/0010_monthly_deductions.sql';
+mkdirSync(path.join(release, 'drizzle'), { recursive: true });
+cpSync(path.join(root, deductionMigration), path.join(release, deductionMigration));
+for (const required of ['server.js', 'package.json', '.next/BUILD_ID', 'node_modules/better-sqlite3/package.json', deductionMigration]) {
   if (!existsSync(path.join(release, required))) throw new Error(`Release is missing ${required}`);
 }
 function checkLinks(directory) {

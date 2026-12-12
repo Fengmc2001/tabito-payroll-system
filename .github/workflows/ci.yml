@@ -32,34 +32,45 @@ jobs:
       - run: npm run self-check:profile-details
       - run: npm run self-check:permissions-migration
       - run: npm run self-check:approval-grants
+      - run: node --import tsx scripts/deduction-self-check.mts
+      - run: node --import tsx scripts/payroll-month-hint-self-check.mts
       - run: npm audit --omit=dev
       - name: Prepare disposable local D1
         env:
           PAYROLL_LOCAL_STATE_PATH: .local/ci-audit
         run: npm run db:migrate:local
-      - run: npm run build
+      - run: npm run build:standalone
+        env:
+          NEXT_PUBLIC_BASE_PATH: /payroll
       - name: Install isolated browser for UI regression
         run: npx playwright install --with-deps chromium webkit
+      - name: Monthly deductions and month picker
+        run: |
+          for engine in chromium webkit; do
+            PAYROLL_TEST_ENGINE=$engine node --import tsx scripts/deduction-browser-self-check.mjs
+            PAYROLL_TEST_ENGINE=$engine node --import tsx scripts/payroll-month-hint-browser-self-check.mjs
+          done
       - name: Backend and role regression
         shell: bash
-        # This fixed value protects only the disposable CI database. Production
-        # BOOTSTRAP_SECRET is an encrypted Worker secret and is never stored here.
         env:
           BOOTSTRAP_SECRET: CI-Only-Bootstrap-2026!
           PAYROLL_TEST_BOOTSTRAP_SECRET: CI-Only-Bootstrap-2026!
+          PAYROLL_TEST_ADMIN_PASSWORD: CI-Only-Admin-2026!
+          PAYROLL_LOCAL_STATE_PATH: .local/ci-audit
+          PAYROLL_DATA_DIR: ${{ github.workspace }}/.local/ci-audit
+          PAYROLL_PUBLIC_ORIGIN: http://127.0.0.1:3200
+          PAYROLL_TEST_BASE_URL: http://127.0.0.1:3200/payroll
         run: |
           set -euo pipefail
-          npx wrangler dev \
-            --config dist/server/wrangler.json \
-            --port 3200 \
-            --persist-to .local/ci-audit \
-            --var "BOOTSTRAP_SECRET:$BOOTSTRAP_SECRET" \
-            > /tmp/tabito-ci-server.log 2>&1 &
+          # Run the shipped server against the same disposable SQLite file that
+          # the local migration and reinstall checks use.
+          node scripts/reinstall-local-self-check.mjs --link-standalone
+          HOSTNAME=127.0.0.1 PORT=3200 node dist/release/server.js > /tmp/tabito-ci-server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           ready=0
           for _ in {1..60}; do
-            if curl --fail --silent http://localhost:3200/api/bootstrap-status > /dev/null; then
+            if curl --fail --silent "$PAYROLL_TEST_BASE_URL/api/bootstrap-status" > /dev/null; then
               ready=1
               break
             fi
@@ -69,17 +80,17 @@ jobs:
             sed -n '1,240p' /tmp/tabito-ci-server.log
             exit 1
           fi
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 PAYROLL_TEST_ADMIN_PASSWORD='CI-Only-Admin-2026!' npm run self-check:backend
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 PAYROLL_TEST_ADMIN_PASSWORD='CI-Only-Admin-2026!' npm run self-check:proxy
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 PAYROLL_TEST_ADMIN_PASSWORD='CI-Only-Admin-2026!' PAYROLL_TEST_SAVE_ACCOUNTS=1 npm run self-check:permissions
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:void-travel
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:reviewer-routing
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:travel-draft
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:review-table-api
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:profile-details
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:subsidies
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:october-browser
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 npm run self-check:mobile-employee
-          PAYROLL_TEST_BASE_URL=http://localhost:3200 PAYROLL_TEST_ENGINE=webkit npm run self-check:mobile-employee
-          PAYROLL_LOCAL_STATE_PATH=.local/ci-audit npm run self-check:reinstall-local
-          curl --fail --silent --show-error http://localhost:3200/cdn-cgi/local/scheduled > /dev/null
+          npm run self-check:backend
+          npm run self-check:proxy
+          PAYROLL_TEST_SAVE_ACCOUNTS=1 npm run self-check:permissions
+          npm run self-check:void-travel
+          npm run self-check:reviewer-routing
+          npm run self-check:travel-draft
+          npm run self-check:review-table-api
+          npm run self-check:profile-details
+          npm run self-check:subsidies
+          npm run self-check:october-browser
+          npm run self-check:mobile-employee
+          PAYROLL_TEST_ENGINE=webkit npm run self-check:mobile-employee
+          npm run self-check:reinstall-local
+          node --import tsx --input-type=module -e "import { runDueRecurringPayrollRules } from './app/lib/server/payroll-store.ts'; await runDueRecurringPayrollRules(undefined, 'scheduled');"
