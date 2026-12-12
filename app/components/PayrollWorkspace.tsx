@@ -1,6 +1,6 @@
 'use client';
 
-import { AccountRole, SalaryRecord } from '../lib/payroll';
+import { AccountRole, MonthlyDeduction, SalaryRecord } from '../lib/payroll';
 import { DelegatedSalaryWorkspace } from './DelegatedSalaryWorkspace';
 import { SalaryWorkspace } from './SalaryWorkspace';
 
@@ -11,6 +11,7 @@ export function PayrollWorkspace({
   role,
   mode,
   records,
+  monthlyDeductions,
   onSave,
   onDelete,
   onApply,
@@ -21,6 +22,7 @@ export function PayrollWorkspace({
   role: AccountRole;
   mode: PayrollMode;
   records: SalaryRecord[];
+  monthlyDeductions?: MonthlyDeduction[];
   onSave: (record: SalaryRecord) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onApply: (month: string) => Promise<number>;
@@ -33,6 +35,7 @@ export function PayrollWorkspace({
     return <SalaryWorkspace
       userId={currentUserId}
       records={records}
+      monthlyDeductions={monthlyDeductions}
       onSave={onSave}
       onDelete={onDelete}
       onApply={onApply}

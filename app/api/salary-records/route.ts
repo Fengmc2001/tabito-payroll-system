@@ -1,10 +1,10 @@
-import { errorResponse, json, listSalaryRecords, requireSession, saveSalaryRecord } from '../../lib/server/payroll-store';
+import { errorResponse, json, listMonthlyDeductions, listSalaryRecords, requireSession, saveSalaryRecord } from '../../lib/server/payroll-store';
 import { SalaryRecord } from '../../lib/payroll';
 
 export async function GET(request: Request) {
   try {
     const actor = await requireSession(request);
-    return json({ records: await listSalaryRecords(actor.userId) });
+    return json({ records: await listSalaryRecords(actor.userId), monthlyDeductions: await listMonthlyDeductions(actor) });
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { deductionAmount, netSalary, SalaryRecord } from '../lib/payroll';
+import { SalaryRecord } from '../lib/payroll';
 import { apiRequest } from '../lib/api-client';
 import { Field, StatusMessage } from './form-controls';
 import { useFeedback, useModalFocus } from './interaction-guards';
@@ -25,8 +25,7 @@ function VoidDialog({record, onClose, onSaved}: {record: SalaryRecord; onClose: 
         await onSaved(); onClose();
       } catch (e) { setError(e instanceof Error ? e.message : '作废失败。'); } finally { setBusy(false); }
     }}>
-      <p>{record.workDate} · {record.status === 3 ? '实发' : '原额'} <Money amount={netSalary(record)} currency={record.currency} /></p>
-      {deductionAmount(record) > 0 && <p>原额 <Money amount={record.finalSalary} currency={record.currency} />，控除 <Money amount={-deductionAmount(record)} currency={record.currency} /></p>}
+      <p>{record.workDate} · <Money amount={record.finalSalary} currency={record.currency} /></p>
       <p>作废后不再计入工资汇总，原申报、附件和审批记录仍保留。</p>
       <Field label="作废原因" required><textarea required maxLength={1000} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} rows={3} /></Field>
       <label className="access-check"><input type="checkbox" required checked={paymentChecked} disabled={busy} onChange={(e) => setPaymentChecked(e.target.checked)} />已核对是否付款；我知道作废不会撤销已发生的转账。</label>

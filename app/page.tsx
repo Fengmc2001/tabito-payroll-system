@@ -38,6 +38,7 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   AppRoute,
   Profile,
+  MonthlyDeduction,
   ROLE_LABELS,
   SalaryRecord,
   StoredAccount,
@@ -294,8 +295,8 @@ export default function HomePage() {
   };
 
   const refreshSalaryRecords = async () => {
-    const result = await apiRequest<{ records: SalaryRecord[] }>('/api/salary-records');
-    setActiveAccount((current) => current ? { ...current, salaryRecords: result.records } : current);
+    const result = await apiRequest<{ records: SalaryRecord[]; monthlyDeductions: MonthlyDeduction[] }>('/api/salary-records');
+    setActiveAccount((current) => current ? { ...current, salaryRecords: result.records, monthlyDeductions: result.monthlyDeductions } : current);
   };
 
   const uploadFile = async (file: File) => {
@@ -333,6 +334,7 @@ export default function HomePage() {
       role={activeAccount.role}
       mode={route === '/pay/salary/self-batch' ? 'self-batch' : route === '/pay/salary/single' ? 'single' : route === '/pay/salary/batch' ? 'batch' : 'self'}
       records={activeAccount.salaryRecords}
+      monthlyDeductions={activeAccount.monthlyDeductions}
       onSave={saveSalaryRecord}
       onDelete={deleteSalaryRecord}
       onApply={applySalaryRecords}
@@ -340,7 +342,7 @@ export default function HomePage() {
       onUpload={uploadFile}
     />
   ) : route === '/pay/history' ? (
-    <SalaryHistory records={activeAccount.salaryRecords} />
+    <SalaryHistory records={activeAccount.salaryRecords} monthlyDeductions={activeAccount.monthlyDeductions} />
   ) : route === '/review/salary' && accountCanReview(activeAccount) ? (
     <ReviewWorkspace administrator={activeAccount.role === 'admin'} />
   ) : route === '/review/summary' && accountFeatures(activeAccount).summary ? (

@@ -36,6 +36,14 @@ export type RecordHistoryItem = { id: number | string; actorName: string; action
 export type AccountStatus = 'active' | 'disabled';
 export type CurrencyCode = 'JPY' | 'CNY';
 export type CurrencyAmounts = Record<CurrencyCode, number>;
+export type MonthlyDeduction = {
+  userId: string;
+  month: string;
+  currency: CurrencyCode;
+  amount: number;
+  reason: string;
+  updatedAt: string;
+};
 export type SalaryRecordSource = 'self' | 'proxy-single' | 'proxy-batch' | 'recurring' | 'gray-seed' | 'platform-subsidy' | 'lesson-forecast';
 export type PayrollBatchMode = 'fixed' | 'calendar';
 
@@ -76,8 +84,6 @@ export type Profile = {
 };
 
 export type SalaryRecord = {
-  // finalSalary is the original claim. Only an administrator can adjust an approved payout.
-  deduction?: { amount: number; reason: string };
   forecastBasis?: LessonForecastBasis;
   includeTravel?: boolean;
   includeSubsidies?: boolean;
@@ -128,6 +134,7 @@ export type SalaryRecord = {
 };
 
 export type StoredAccount = {
+  monthlyDeductions?: MonthlyDeduction[];
   access?: AccountAccess;
   id: string;
   profileVersion?: string;
@@ -296,6 +303,7 @@ export type EmployeeSummary = ManagedUser & {
 };
 
 export type EmployeeDetail = {
+  monthlyDeductions?: MonthlyDeduction[];
   user: ManagedUser;
   profile: Profile;
   files: StoredFileInfo[];
@@ -305,6 +313,7 @@ export type EmployeeDetail = {
 };
 
 export type TransferSheetRow = {
+  deduction?: MonthlyDeduction;
   records?: SalaryRecord[];
   completeProfile?: boolean;
 
@@ -582,12 +591,32 @@ export function recalculateRecord(record: SalaryRecord): SalaryRecord {
   };
 }
 
-export function deductionAmount(record: SalaryRecord) {
-  return record.status === 3 ? record.deduction?.amount ?? 0 : 0;
+// Apply the cap separately for each employee, month and currency before summing.
+// A pending balance can never reduce anyone else's pay or a later month's pay.
+export function approvedPayment(records: SalaryRecord[], deductions: MonthlyDeduction[]) {
+  const approvedAmounts = emptyCurrencyAmounts();
+  const deductionAmounts = emptyCurrencyAmounts();
+  const gross = new Map<string, number>();
+  for (const record of records) {
+    if (record.status !== 3) continue;
+    const key = `${record.workDate.slice(0, 7)}:${record.currency}:${record.userId}`;
+    gross.set(key, (gross.get(key) ?? 0) + record.finalSalary);
+    approvedAmounts[record.currency] += record.finalSalary;
+  }
+  for (const { month, currency, userId, amount } of deductions) {
+    const applied = Math.min(amount, gross.get(`${month}:${currency}:${userId}`) ?? 0);
+    approvedAmounts[currency] -= applied;
+    deductionAmounts[currency] += applied;
+  }
+  return { approvedAmounts, deductionAmounts };
 }
 
-export function netSalary(record: SalaryRecord) {
-  return record.finalSalary - deductionAmount(record);
+// The caller passes a single employee's records for the selected month.
+export function monthlySettlement(records: SalaryRecord[], deduction?: MonthlyDeduction | null) {
+  const { approvedAmounts: net, deductionAmounts: applied } = approvedPayment(records, deduction ? [deduction] : []);
+  const gross = { JPY: net.JPY + applied.JPY, CNY: net.CNY + applied.CNY };
+  const remaining = deduction ? deduction.amount - applied[deduction.currency] : 0;
+  return { gross, net, applied, remaining };
 }
 
 export function sumWorkTime(records: SalaryRecord[]) {
@@ -718,7 +747,6 @@ export function cloneAsDraft(record: SalaryRecord, userId: string) {
   const timestamp = new Date().toISOString();
   return recalculateRecord({
     ...record,
-    deduction: undefined,
     includeTravel: false,
     includeSubsidies: false,
     voidedAt: undefined,

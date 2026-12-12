@@ -3,71 +3,74 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApiClientError, apiRequest } from '../lib/api-client';
-import { CurrencyCode, deductionAmount, netSalary, ReviewSalaryItem, SalaryRecord } from '../lib/payroll';
-import { employeeName } from '../lib/review-table';
+import { CurrencyCode, ManagedUser, MonthlyDeduction, monthlySettlement, SalaryRecord } from '../lib/payroll';
 import { useModalFocus, useUnsavedChanges } from './interaction-guards';
 import { Field } from './form-controls';
 import { Money } from './payroll-ui';
+import styles from './SalaryDeduction.module.css';
 
-export function DeductionNotice({ record }: { record: SalaryRecord }) {
-  const amount = deductionAmount(record);
-  if (!amount) return null;
-  return <div className="deduction-notice">
-    <div><strong>控除 <Money amount={-amount} currency={record.currency} /></strong>
-      <span>原额 <Money amount={record.finalSalary} currency={record.currency} /></span>
-      <span>实发 <Money amount={netSalary(record)} currency={record.currency} /></span>
+export function DeductionSummary({ deduction, records }: {
+  deduction?: MonthlyDeduction | null; records: SalaryRecord[];
+}) {
+  if (!deduction || deduction.amount <= 0) return null;
+  const { currency, amount, month, reason, userId } = deduction;
+  const { gross, applied, net, remaining } = monthlySettlement(
+    records.filter(r => r.userId === userId && r.workDate.startsWith(month + '-')), deduction,
+  );
+  return <section className={`deduction-summary ${styles.summary}`} aria-label="本月控除">
+    <header>
+      <h2>本月控除 <time dateTime={month}>{month}</time></h2>
+      <strong><Money amount={amount} currency={currency} /></strong>
+    </header>
+    <p className={styles.reason}><span>控除理由</span>{reason}</p>
+    <div className={styles.amounts}>
+      <span>已通过原额 <Money amount={gross[currency]} currency={currency} /></span>
+      <span>已控除 <Money amount={-applied[currency] || 0} currency={currency} /></span>
+      <strong>实发 <Money amount={net[currency]} currency={currency} /></strong>
     </div>
-    <p>控除理由　{record.deduction?.reason}</p>
-  </div>;
-}
-
-export function DeductionSummary({ records }: { records: SalaryRecord[] }) {
-  const deducted = records.filter(record => deductionAmount(record) > 0);
-  if (!deducted.length) return null;
-  const currencies: CurrencyCode[] = ['JPY', 'CNY'];
-  return <section className="deduction-summary" aria-label="本月控除明细">
-    <h2>本月控除 <span>{deducted.length} 笔</span></h2>
-    {currencies.map(currency => {
-      const entries = deducted.filter(record => record.currency === currency);
-      if (!entries.length) return null;
-      const total = entries.reduce((sum, record) => sum + deductionAmount(record), 0);
-      const gross = records.reduce((sum, record) => record.status === 3 && record.currency === currency ? sum + record.finalSalary : sum, 0);
-      return <div className="deduction-summary__group" key={currency}>
-        <div className="deduction-summary__amounts">
-          <strong>合计控除 <Money amount={-total} currency={currency} /></strong>
-          <span>已通过原额 <Money amount={gross} currency={currency} /></span>
-          <b>实发 <Money amount={gross - total} currency={currency} /></b>
-        </div>
-        {entries.map(record => <div className="deduction-summary__row" key={record.id}>
-          <time dateTime={record.workDate}>{record.workDate}</time>
-          <span>{record.deduction?.reason}</span>
-          <Money amount={-deductionAmount(record)} currency={currency} />
-        </div>)}
-      </div>;
-    })}
+    {remaining > 0 && <PendingAmount amount={remaining} currency={currency} />}
   </section>;
 }
 
-export function DeductionDialog({ item, onClose, onRefresh }: {
-  item: ReviewSalaryItem; onClose: () => void; onRefresh: () => Promise<void>;
+function PendingAmount({ amount, currency }: { amount: number; currency: CurrencyCode }) {
+  return <p className={styles.pending}>
+    待控除 <Money amount={amount} currency={currency} />，当月同币种工资通过审核后自动扣除，不跨月。
+  </p>;
+}
+
+export function DeductionDialog({ target, month, records, deduction, onClose, onRefresh }: {
+  target: ManagedUser; month: string; records: SalaryRecord[]; deduction: MonthlyDeduction | null;
+  onClose: () => void; onRefresh: () => Promise<void>;
 }) {
-  const { record } = item;
-  const prior = deductionAmount(record);
-  const originalReason = prior ? record.deduction?.reason ?? '' : '';
-  const [amount, setAmount] = useState(prior ? String(prior) : '');
-  const [reason, setReason] = useState(originalReason);
+  // Keep the version from when the editor opened, even if the parent refreshes.
+  const [original] = useState(deduction);
+  const prior = original?.amount ? original : null;
+  const [currency, setCurrency] = useState<CurrencyCode>(prior?.currency ??
+    (records.length > 0 && records.every(r => r.currency === 'CNY') ? 'CNY' : 'JPY'));
+  const [amount, setAmount] = useState(prior ? String(prior.amount) : '');
+  const [reason, setReason] = useState(prior?.reason ?? '');
   const [removing, setRemoving] = useState(false);
   const [removalReason, setRemovalReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState('');
   const sending = useRef(false);
-  const ref = useModalFocus(onClose, busy);
+  const close = () => {
+    onClose();
+    if (stale) void onRefresh();
+  };
+  const ref = useModalFocus(close, busy);
   const next = removing ? 0 : Number(amount);
+  const selectedCurrency = removing && prior ? prior.currency : currency;
   const note = (removing ? removalReason : reason).trim();
-  const valid = removing || (/^[0-9]+$/.test(amount) && next > 0 && next <= record.finalSalary);
-  const changed = next !== prior || note !== originalReason;
-  useUnsavedChanges(removing || amount !== (prior ? String(prior) : '') || reason !== originalReason, busy);
+  const valid = removing || (/^[0-9]{1,9}$/.test(amount) && next > 0);
+  const changed = next !== (prior?.amount ?? 0) || note !== (prior?.reason ?? '') || (!!prior && currency !== prior.currency);
+  const disabled = busy || stale;
+  const canSave = valid && changed && !!note && !disabled;
+  const { gross, net, remaining } = monthlySettlement(records, {
+    userId: target.id, month, currency: selectedCurrency, amount: valid ? next : 0, reason: note, updatedAt: original?.updatedAt ?? '',
+  });
+  useUnsavedChanges(changed && !stale, busy);
   useEffect(() => {
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -76,58 +79,67 @@ export function DeductionDialog({ item, onClose, onRefresh }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (sending.current || stale || !valid || !changed || !note) return;
+    if (sending.current || !canSave) return;
     sending.current = true;
     setBusy(true);
+    let saved = false;
     try {
-      await apiRequest('/api/salary-records/' + record.id + '/deduction', {
-        method: 'PATCH', body: { amount: next, reason: note, expectedUpdatedAt: record.updatedAt },
+      await apiRequest('/api/monthly-deductions', {
+        method: 'PATCH',
+        body: { userId: target.id, month, currency: selectedCurrency, amount: next, reason: note, expectedUpdatedAt: original?.updatedAt ?? null },
       });
+      saved = true;
       await onRefresh();
       onClose();
     } catch (cause) {
-      if (cause instanceof ApiClientError && [403, 404, 409].includes(cause.status)) {
-        setStale(true);
-        await onRefresh();
-      }
-      setError(cause instanceof Error ? cause.message : '保存失败，请刷新后重试。');
+      if (saved || (cause instanceof ApiClientError && [403, 404, 409].includes(cause.status))) setStale(true);
+      setError(saved ? '控除已更新，请关闭后刷新页面。' : cause instanceof Error ? cause.message : '保存失败，请刷新后重试。');
     } finally {
       sending.current = false;
       setBusy(false);
     }
   }
 
-  const title = removing ? '撤销控除' : prior ? '修改控除' : '设置控除';
+  const title = removing ? '撤销月度控除' : prior ? '修改月度控除' : '设置月度控除';
   return createPortal(<div className="modal-backdrop">
-    <section ref={ref} className="small-modal deduction-dialog" tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="deduction-title">
-      <header><h2 id="deduction-title">{title}</h2><button type="button" className="icon-button" aria-label="关闭控除" disabled={busy} onClick={onClose}>×</button></header>
+    <section ref={ref} className={`small-modal deduction-dialog ${styles.dialog}`} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="deduction-title">
+      <header><h2 id="deduction-title">{title}</h2><button type="button" className="icon-button" aria-label="关闭控除" disabled={busy} onClick={close}>×</button></header>
       <form onSubmit={submit}>
-        <div className="deduction-context">
-          <div><strong>{employeeName(item)}</strong><span>{record.workDate}</span></div>
-          <p>{record.workContent || record.departmentLabel}</p>
-          <div><span>已通过原额</span><Money amount={record.finalSalary} currency={record.currency} /></div>
-          {prior > 0 && <p>当前控除 {prior.toLocaleString('zh-CN')} {record.currency} · {originalReason}</p>}
+        <div className={styles.context}>
+          <div><strong>{target.displayName || target.email}</strong><time dateTime={month}>{month}</time></div>
+          {prior && <p>当前控除 <Money amount={prior.amount} currency={prior.currency} /> · {prior.reason}</p>}
         </div>
-        {!removing && <Field label={'控除金额（' + record.currency + '）'} required>
-          <input type="text" inputMode="numeric" required maxLength={9} placeholder="请输入整数金额" value={amount}
-            aria-invalid={!!amount && !valid} disabled={busy || stale}
-            onChange={event => { setAmount(event.target.value.normalize('NFKC')); setError(''); }} />
-          {amount && !valid && <small className="review-reject-error" role="alert">请输入 1 至 {record.finalSalary.toLocaleString('zh-CN')} 的整数。</small>}
-        </Field>}
+        {!removing && <div className={styles.fields}>
+          <Field label="币种" required>
+            <select aria-label="控除币种" value={currency} disabled={disabled}
+              onChange={event => { setCurrency(event.target.value as CurrencyCode); setError(''); }}>
+              <option value="JPY">日元 JPY</option><option value="CNY">人民币 CNY</option>
+            </select>
+          </Field>
+          <Field label="控除金额" required>
+            <input aria-label="控除金额" type="text" inputMode="numeric" required placeholder="请输入整数" value={amount}
+              aria-invalid={!!amount && !valid} disabled={disabled}
+              onChange={event => { setAmount(event.target.value.normalize('NFKC')); setError(''); }} />
+          </Field>
+          {amount && !valid && <small className="review-reject-error" role="alert">请输入 1 至 999,999,999 的整数。</small>}
+        </div>}
         <Field label={removing ? '撤销理由' : '控除理由'} required>
-          <textarea required rows={3} maxLength={300} value={removing ? removalReason : reason} disabled={busy || stale}
-            placeholder={removing ? '请说明撤销原因' : '例如，12 月年金、保险费'}
+          <textarea aria-label={removing ? '撤销理由' : '控除理由'} required rows={2} maxLength={300}
+            value={removing ? removalReason : reason} disabled={disabled} placeholder={removing ? '请说明撤销原因' : '例如，年金或保险费'}
             onChange={event => { (removing ? setRemovalReason : setReason)(event.target.value); setError(''); }} />
         </Field>
-        <div className="deduction-preview" aria-live="polite">
-          <span>调整后实发</span>{valid ? <Money amount={record.finalSalary - next} currency={record.currency} /> : <span>—</span>}
+        <div className={`deduction-preview ${styles.preview}`} aria-live="polite">
+          <div>已通过原额 <Money amount={gross[selectedCurrency]} currency={selectedCurrency} /></div>
+          <div>调整后实发 {valid ? <Money amount={net[selectedCurrency]} currency={selectedCurrency} /> : <span>—</span>}</div>
+          {remaining > 0 && <PendingAmount amount={remaining} currency={selectedCurrency} />}
         </div>
-        <p className="dialog-help">金额和理由将向本人显示。保存后更新工资汇总，不会操作银行转账。</p>
+        <p className="dialog-help">{removing ? '撤销后，老师的月度控除栏将隐藏。'
+          : prior ? '保存后将替换该员工本月的控除金额、币种和理由。' : '可在申报前设置。保存后，老师即可看到当月控除金额和理由。'}</p>
         {error && <p className="review-reject-error" role="alert">{error}</p>}
         <footer>
-          {prior > 0 && !stale && <button type="button" disabled={busy} className="deduction-toggle" onClick={() => { setRemoving(!removing); setError(''); }}>{removing ? '返回修改' : '撤销控除'}</button>}
-          <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>{stale ? '关闭' : '取消'}</button>
-          {!stale && <button type="submit" className="primary-button" disabled={busy || !valid || !changed || !note}>{busy ? '保存中…' : removing ? '确认撤销' : '保存控除'}</button>}
+          {prior && !stale && <button type="button" disabled={busy} className={styles.toggle} onClick={() => { setRemoving(!removing); setError(''); }}>{removing ? '返回修改' : '撤销控除'}</button>}
+          <button type="button" className="secondary-button" disabled={busy} onClick={close}>{stale ? '关闭并刷新' : '取消'}</button>
+          {!stale && <button type="submit" className="primary-button" disabled={!canSave}>{busy ? '保存中…' : removing ? '确认撤销' : '保存控除'}</button>}
         </footer>
       </form>
     </section>

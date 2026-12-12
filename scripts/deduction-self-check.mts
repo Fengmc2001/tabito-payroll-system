@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { cloneAsDraft, createRecord, netSalary, type AccountRole, type SalaryRecord } from '../app/lib/payroll';
+import { createRecord, monthlySettlement, type AccountRole, type MonthlyDeduction, type SalaryRecord } from '../app/lib/payroll';
 import type { SessionActor } from '../app/lib/server/payroll-store';
 
 const dataDir = mkdtempSync(path.join(tmpdir(), 'payroll-deduction-'));
@@ -25,8 +25,8 @@ function equal(actual: unknown, expected: unknown, message: string) {
   checks++;
 }
 
-function user(role: AccountRole): SessionActor {
-  const userId = 'test-user-' + role;
+function user(role: AccountRole, suffix = ''): SessionActor {
+  const userId = 'test-user-' + role + suffix;
   const email = userId + '@example.test';
   const profile = { lastNameCn: '测', firstNameCn: '试', address: '东京', tel: '000', birthday: '1990-01-01',
     idType: 'passport', bankType: 'jp-bank', bankName: '测试银行', bankAccountNumber: '0000000', bankAccountHolder: 'TEST' };
@@ -40,111 +40,136 @@ function user(role: AccountRole): SessionActor {
 }
 
 try {
-  for (const name of readdirSync('drizzle').filter(name => name.endsWith('.sql')).sort()) {
-    db.exec(readFileSync(path.join('drizzle', name), 'utf8'));
-  }
+  const migrations = readdirSync('drizzle').filter(name => name.endsWith('.sql')).sort();
+  const migrate = (name: string) => db.exec(readFileSync(path.join('drizzle', name), 'utf8'));
+  migrations.filter(name => name < '0010').forEach(migrate);
   const admin = user('admin');
   const teacher = user('employee');
+  const other = user('employee', '-other');
   const reviewer = user('reviewer');
   const store = await import('../app/lib/server/payroll-store');
-  const { PATCH } = await import('../app/api/salary-records/[id]/deduction/route');
-  const patch = (r: SalaryRecord, body: unknown, actor = admin) => PATCH(
-    new Request(`${origin}/api/salary-records/${r.id}/deduction`, {
-      method: 'PATCH', headers: { authorization: 'Bearer ' + actor.token, origin, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    }), { params: Promise.resolve({ id: r.id }) },
-  );
-  const change = (r: SalaryRecord, amount: unknown, reason: unknown, actor = admin) =>
-    patch(r, { expectedUpdatedAt: r.updatedAt, amount, reason }, actor);
-  const updated = async (response: Response): Promise<SalaryRecord> => {
+  const { PATCH } = await import('../app/api/monthly-deductions/route');
+  const { GET: proxyGet } = await import('../app/api/staff/payroll/records/route');
+  const { GET: reviewGet } = await import('../app/api/review/salary-records/route');
+  const { GET: salaryGet } = await import('../app/api/salary-records/route');
+  const request = (actor: SessionActor, route: string, body?: unknown) => new Request(origin + route, {
+    method: body === undefined ? 'GET' : 'PATCH',
+    headers: { authorization: 'Bearer ' + actor.token, origin, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const proxy = (actor: SessionActor) => proxyGet(request(actor, `/api/staff/payroll/records?userId=${teacher.userId}&month=${month}`));
+  const base = { userId: teacher.userId, month, currency: 'JPY', amount: 12000, reason: '  年金  ', expectedUpdatedAt: null };
+  const patch = (fields: Record<string, unknown> = {}, actor = admin) =>
+    PATCH(request(actor, '/api/monthly-deductions', { ...base, ...fields }));
+  const updated = async (response: Response) => {
     equal(response.status, 200, 'successful PATCH');
-    return (await response.json() as { record: SalaryRecord }).record;
+    return (await response.json() as { deduction: MonthlyDeduction }).deduction;
   };
-  const fixture = {
-    ...createRecord(teacher.userId), workDate: month + '-15', departmentKey: 'dept-special',
-    checkUserId: reviewer.userId, workContent: '物理课', memo: '准备教材',
-    startTime: '10:00', endTime: '12:00', rate: 5000,
-    deduction: { amount: 100, reason: '草稿字段应忽略' },
-  };
-  const draft = await store.saveSalaryRecord(teacher.userId, fixture);
-  equal(draft.deduction, undefined, 'self-service cannot set a deduction');
-  equal((await change(draft, 50, '保险')).status, 409, 'draft');
-  const [pending] = await store.applySalaryRecords(teacher.userId, month);
-  equal((await change(pending, 50, '保险')).status, 409, 'pending');
-  const approved = await store.reviewSalaryRecord(reviewer, pending.id, 'approve', '已核对', pending.updatedAt);
-  equal(netSalary(approved), 10000, 'previously approved records default to gross');
-  for (const actor of [teacher, reviewer]) {
-    equal((await change(approved, 100, '保险', actor)).status, 403, 'admin only');
-  }
-  equal((await patch(approved, { amount: 500, reason: '保险' })).status, 400, 'version required');
-  equal((await patch(approved, null)).status, 400, 'missing payload');
-  for (const amount of [-1, 0, 0.5, 10001, '300', true, null]) {
-    equal((await change(approved, amount, '保险')).status, 400, 'invalid amount or no deduction to remove');
+  const sheet = async (actor = admin, scope = 'all') =>
+    (await store.getStaffTransferSheet(actor, month, scope)).find(r => r.user.id === teacher.userId)!;
+
+  // Upgrading an existing database never fabricates a deduction or breaks sign-in.
+  equal((await store.getAccount(teacher.userId)).monthlyDeductions, [], 'old installation stays readable');
+  equal((await patch()).status, 503, 'unmigrated database refuses writes');
+  migrations.filter(name => name >= '0010').forEach(migrate);
+  for (const actor of [teacher, reviewer]) equal((await patch({}, actor)).status, 403, 'only administrators can edit');
+  equal((await patch({ userId: admin.userId })).status, 403, 'no self adjustment');
+  equal((await patch({ userId: 'user-not-found' })).status, 404, 'target must exist');
+  db.prepare("UPDATE payroll_users SET status = 'disabled' WHERE id = ?").run(other.userId);
+  equal((await patch({ userId: other.userId })).status, 409, 'disabled accounts remain read-only');
+  db.prepare("UPDATE payroll_users SET status = 'active' WHERE id = ?").run(other.userId);
+  equal((await patch({ expectedUpdatedAt: undefined })).status, 400, 'missing version');
+  equal((await patch({ month: '2026-13' })).status, 400, 'invalid month');
+  equal((await patch({ currency: 'USD' })).status, 400, 'invalid currency');
+  for (const amount of [-1, 0, 0.5, 1_000_000_000, '300', true, null]) {
+    equal((await patch({ amount })).status, 400, 'invalid amount or no deduction to remove');
   }
   for (const reason of ['', ' \n ', '超'.repeat(301), 1, null]) {
-    equal((await change(approved, 100, reason)).status, 400, 'reason required, maximum 300');
+    equal((await patch({ reason })).status, 400, 'nonblank reason required, maximum 300');
   }
-  // A failed history write must also roll back the wage and audit log.
-  db.exec(`CREATE TRIGGER test_history_failure BEFORE INSERT ON payroll_record_history
-    WHEN NEW.action = 'salary.deduction' BEGIN SELECT RAISE(ABORT, 'test history failure'); END`);
-  await assert.rejects(store.setSalaryDeduction(admin, approved.id, {
-    amount: 200, reason: '保险', expectedUpdatedAt: approved.updatedAt,
-  }), /test history failure/);
-  db.exec('DROP TRIGGER test_history_failure');
-  equal((await store.getSalaryRecord(teacher.userId, approved.id)).updatedAt, approved.updatedAt, 'rollback leaves the original version');
-  equal((await store.listAuditLogs(admin)).some(l => l.action === 'salary.deduction'), false, 'no false audit after rollback');
-  const first = await updated(await change(approved, 1200, '  年金  '));
-  equal(first.deduction, { amount: 1200, reason: '年金' }, 'reason trimmed');
-  equal([first.finalSalary, netSalary(first), first.auditMemo, first.checkDate, first.status],
-    [10000, 8800, '已核对', approved.checkDate, 3], 'original claim and approval unchanged');
-  equal(db.prepare('SELECT final_salary FROM payroll_salary_records WHERE id = ?').pluck().get(first.id), 10000, 'gross stored in SQL');
-  equal((await store.getAccount(teacher.userId)).salaryRecords[0].deduction, first.deduction, 'teacher sees deduction');
-  equal(cloneAsDraft(first, teacher.userId).deduction, undefined, 'copies start without a deduction');
-  equal((await change(approved, 700, '保险')).status, 409, 'stale edit');
+  // The business row and audit log must succeed or fail together.
+  db.exec(`CREATE TRIGGER test_audit_failure BEFORE INSERT ON payroll_audit_logs
+    WHEN NEW.target_type = 'monthly_deduction' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END`);
+  await assert.rejects(store.setMonthlyDeduction(admin, base), /test audit failure/);
+  db.exec('DROP TRIGGER test_audit_failure');
+  equal((await store.getAccount(teacher.userId)).monthlyDeductions, [], 'failed audit rolls back deduction');
 
-  const responses = await Promise.all([change(first, 1500, '年金与保险'), change(first, 1500, '年金与保险')]);
-  equal(responses.map(r => r.status).sort(), [200, 409], 'only one concurrent edit wins');
-  const edited = await store.getSalaryRecord(teacher.userId, first.id);
-  equal(netSalary(edited), 8500, 'an edit replaces, never adds to, the previous deduction');
-  const cny = await store.saveProxySalaryRecord(admin, teacher.userId, {
-    ...fixture, id: 'salary-test-cny-0001', currency: 'CNY', applyType: 6, rate: 500,
-  }, true);
-  equal(cny.deduction, undefined, 'proxy submission cannot inject a deduction');
-  const cnyApproved = await store.reviewSalaryRecord(admin, cny.id, 'approve', '', cny.updatedAt);
-  const cnyNet = await updated(await change(cnyApproved, 500, '保险'));
-  equal(netSalary(cnyNet), 0, 'full deduction');
-  const audit = await store.getAuditOverview(admin, { year: '2026', month, userId: teacher.userId });
+  const creates = await Promise.all([patch(), patch()]);
+  equal(creates.map(r => r.status).sort(), [200, 409], 'only one concurrent creator wins');
+  const first = await updated(creates.find(r => r.ok)!);
+  equal(first.reason, '年金', 'trimmed reason');
+  const account = await store.getAccount(teacher.userId);
+  equal([account.salaryRecords, account.monthlyDeductions], [[], [first]], 'pre-declaration deduction without any claim');
+  equal((await store.getAccount(other.userId)).monthlyDeductions, [], 'other employee is unaffected');
+  equal(await (await proxy(admin)).json(), { records: [], deduction: first }, 'admin can edit before the first claim');
+  equal(await (await salaryGet(request(teacher, '/api/salary-records'))).json(),
+    { records: [], monthlyDeductions: [first] }, 'employee refresh includes the deduction');
+  equal((await proxy(reviewer)).status, 403, 'reviewer cannot access proxy deductions');
+  equal(await (await reviewGet(request(admin, '/api/review/salary-records'))).json(),
+    { items: [], monthlyDeductions: [first] }, 'admin review sees the independent adjustment');
+  equal(await (await reviewGet(request(reviewer, '/api/review/salary-records'))).json(), { items: [] }, 'reviewer sees no deduction reasons');
+  equal((await sheet()).deduction, first, 'transfer summary includes a deduction before the first claim');
+  equal((await store.getStaffEmployeeDetail(admin, teacher.userId)).monthlySummaries[0].recordCount, 0, 'month exists without wages');
+
+  const submit = (owner: SessionActor, rate: number, currency: 'JPY' | 'CNY' = 'JPY', workMonth = month) =>
+    store.saveProxySalaryRecord(admin, owner.userId, {
+      ...createRecord(owner.userId), workDate: workMonth + '-15', departmentKey: 'dept-special',
+      checkUserId: reviewer.userId, workContent: '物理课', memo: '准备教材', applyType: 6, currency, rate,
+    }, true);
+  const approve = (r: SalaryRecord) => store.reviewSalaryRecord(reviewer, r.id, 'approve', '已核对', r.updatedAt);
+  const firstClaim = await submit(teacher, 5000);
+  equal((await sheet()).approvedAmounts, { JPY: 0, CNY: 0 }, 'pending claim never offsets a deduction');
+  await approve(firstClaim);
+  await approve(await submit(teacher, 400));
+  await approve(await submit(teacher, 500, 'CNY'));
+  await approve(await submit(teacher, 3000, 'JPY', '2026-12'));
+  await approve(await submit(other, 2000));
+  const totals = await sheet();
+  equal(totals.approvedAmounts, { JPY: 0, CNY: 500 }, 'deduction capped at eligible currency gross');
+  equal(monthlySettlement(totals.records!, first).remaining, 6600, 'remaining balance is separate from payments');
+  const audit = await store.getAuditOverview(admin, { year: '2026', month });
+  equal(audit.monthSummary.approvedAmounts, { JPY: 2000, CNY: 500 }, 'no cross-employee deduction');
+  equal(audit.yearSummary.approvedAmounts, { JPY: 5000, CNY: 500 }, 'no rollover across months');
+  equal(audit.yearSummary.deductionAmounts, { JPY: 5400, CNY: 0 }, 'only applied portion counted');
+  equal(audit.departmentSummaries[0].approvedAmounts, { JPY: 7400, CNY: 500 }, 'department reports original gross');
+  equal((await sheet(reviewer)).deduction, undefined, 'reviewer without full access does not see the deduction');
+  db.prepare('INSERT INTO payroll_access_grants (viewer_user_id, subject_user_id, created_by, created_at) VALUES (?, ?, ?, ?)')
+    .run(reviewer.userId, teacher.userId, admin.userId, now);
+  equal((await sheet(reviewer, 'granted')).approvedAmounts, { JPY: 0, CNY: 500 }, 'full employee access shows net');
+  const assigned = await sheet(reviewer, 'assigned');
+  equal([assigned.approvedAmounts, assigned.deduction], [{ JPY: 5400, CNY: 500 }, undefined], 'assigned-only scope stays gross');
+
+  const additional = await approve(await submit(teacher, 10000));
+  equal((await sheet()).approvedAmounts, { JPY: 3400, CNY: 500 }, 'later same-month approval offsets remaining balance once');
   const staff = (await store.listStaffEmployees(admin)).find(u => u.id === teacher.userId)!;
-  const sheet = (await store.getStaffTransferSheet(admin, month)).find(r => r.user.id === teacher.userId)!;
-  const detail = await store.getStaffEmployeeDetail(admin, teacher.userId);
-  for (const group of [audit.yearSummary, audit.monthSummary, audit.departmentSummaries[0], staff, detail.monthlySummaries[0]]) {
-    equal(group.submittedAmounts, { JPY: 10000, CNY: 500 }, 'submitted gross totals');
-    equal(group.deductionAmounts, { JPY: 1500, CNY: 500 }, 'fully deducted currencies remain visible');
-    equal(group.approvedAmounts, { JPY: 8500, CNY: 0 }, 'approved net totals');
-  }
-  equal(sheet.approvedAmounts, { JPY: 8500, CNY: 0 }, 'transfer totals');
-  equal((await change(edited, 0, '  ')).status, 400, 'removal requires a reason');
-  const removed = await updated(await change(edited, 0, '已另行缴纳'));
-  equal(netSalary(removed), 10000, 'removal restores full payout');
-  const history = await store.getRecordHistory(teacher, first.id);
-  equal(history.filter(h => h.action.startsWith('salary.deduction')).map(h => [h.action, h.record?.deduction]), [
-    ['salary.deduction_remove', { amount: 0, reason: '已另行缴纳' }],
-    ['salary.deduction', { amount: 1500, reason: '年金与保险' }],
-    ['salary.deduction', { amount: 1200, reason: '年金' }],
-  ], 'immutable history, no failed edits');
-  const logs = (await store.listAuditLogs(admin)).filter(log => log.targetId === first.id && log.action.startsWith('salary.deduction'));
-  equal(logs.map(l => [l.actorUserId, l.businessMonth, l.detail.previousAmount, l.detail.amount]), [
-    [admin.userId, month, 1500, 0], [admin.userId, month, 1200, 1500], [admin.userId, month, 0, 1200],
-  ], 'audited by actor and work month');
-  await store.voidSalaryRecord(admin, cnyNet.id, cnyNet.updatedAt, '测试作废', true);
-  const voided = await store.getVisibleSalaryRecord(admin, cnyNet.id);
-  equal((await change(voided, 1, '保险')).status, 409, 'voided');
-  const rejectedDraft = await store.saveProxySalaryRecord(admin, teacher.userId, {
-    ...fixture, id: 'salary-test-rejected-001',
-  }, true);
-  const rejected = await store.reviewSalaryRecord(admin, rejectedDraft.id, 'reject', '请确认时间', rejectedDraft.updatedAt);
-  equal((await change(rejected, 1, '保险')).status, 409, 'rejected');
-  console.log(`Deduction self-check passed: ${checks} checks`);
+  equal(staff.submittedAmounts, { JPY: 18400, CNY: 500 }, 'lifetime claims remain gross');
+  equal(staff.approvedAmounts, { JPY: 6400, CNY: 500 }, 'lifetime approved includes monthly adjustment once');
+  const snapshot = () => db.prepare('SELECT * FROM payroll_salary_records ORDER BY id').all();
+  const originals = snapshot();
+  const edit = { amount: 200, currency: 'CNY', reason: '保险', expectedUpdatedAt: first.updatedAt };
+  const responses = await Promise.all([patch(edit), patch(edit)]);
+  equal(responses.map(r => r.status).sort(), [200, 409], 'only one concurrent edit wins');
+  const edited = await updated(responses.find(r => r.ok)!);
+  equal((await sheet()).approvedAmounts, { JPY: 15400, CNY: 300 }, 'switching currency replaces the sole deduction');
+  equal((await patch({ ...edit, amount: 0 })).status, 409, 'stale removal refused');
+  equal((await patch({ amount: 0, expectedUpdatedAt: edited.updatedAt, reason: ' ' })).status, 400, 'removal requires a reason');
+  const removed = await updated(await patch({ amount: 0, expectedUpdatedAt: edited.updatedAt, reason: '已另行缴纳' }));
+  equal([removed.amount, removed.currency], [0, 'CNY'], 'removal preserves the prior currency');
+  equal((await sheet()).approvedAmounts, { JPY: 15400, CNY: 500 }, 'removal restores original payout');
+  equal((await store.getAccount(teacher.userId)).monthlyDeductions, [], 'removed item hidden on employee account');
+  equal((await (await proxy(teacher)).json() as { deduction: unknown }).deduction, null, 'removed item hidden on employee refresh');
+  equal((await (await proxy(admin)).json() as { deduction: unknown }).deduction, removed, 'admin retains removal version');
+  equal((await patch()).status, 409, 'stale create cannot resurrect a cancelled item');
+  const logs = (await store.listAuditLogs(admin)).filter(log => log.targetType === 'monthly_deduction');
+  equal(logs.map(l => [l.actorUserId, l.businessMonth, l.detail.previousAmount, l.detail.amount, l.detail.reason]), [
+    [admin.userId, month, 200, 0, '已另行缴纳'], [admin.userId, month, 12000, 200, '保险'], [admin.userId, month, 0, 12000, '年金'],
+  ], 'only successful changes are audited');
+  await updated(await patch({ expectedUpdatedAt: removed.updatedAt, amount: 999_999_999 }));
+  equal(db.prepare('SELECT count(*) FROM payroll_monthly_deductions').pluck().get(), 1, 'single row per employee and month');
+  equal(snapshot(), originals, 'independent edits preserve every salary field and version');
+  await store.voidSalaryRecord(admin, additional.id, additional.updatedAt, '测试作废', true);
+  equal((await sheet()).approvedAmounts, { JPY: 0, CNY: 500 }, 'voiding a claim never makes pay negative');
+  console.log(`Monthly deduction self-check passed: ${checks} checks`);
 } finally {
   db.close();
   rmSync(dataDir, { recursive: true, force: true });

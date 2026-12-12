@@ -1,6 +1,6 @@
 'use client';
 
-import { DeductionNotice } from './SalaryDeduction';
+import { DeductionSummary } from './SalaryDeduction';
 import { appPath } from '../lib/app-path';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -116,6 +116,7 @@ export function EmployeeWorkspace() {
               <div><h2>{detail.user.displayName}</h2><p>{ROLE_LABELS[detail.user.role]} · {ACCOUNT_STATUS_LABELS[detail.user.status]}</p></div>
               <label className="month-picker"><span>查看月份</span><input type="month" value={month} onBlur={(event) => { event.currentTarget.value = month; }} onChange={(event) => { const next = event.target.value || currentMonth(); if (!monthIsValid(next)) { event.target.value = month; setMessage('请选择有效月份。'); return; } event.target.value = next; if (next === month) return; setLoading(true); setMonth(next); }} /></label>
             </div>
+            <DeductionSummary deduction={detail.monthlyDeductions?.find(d => d.month === month)} records={monthRecords} />
             <div className="summary-grid summary-grid--four">
               <Metric label="累计已审批实发" value={<CurrencyAmountsView amounts={selectedSummary.approvedAmounts} deductions={selectedSummary.deductionAmounts} />} tone="approved" important />
               <Metric label={`${month} 已审批实发`} value={<CurrencyAmountsView amounts={selectedMonthApproved} deductions={selectedMonthSummary?.deductionAmounts} />} tone="approved" important />
@@ -133,7 +134,7 @@ export function EmployeeWorkspace() {
 
             <section className="detail-section"><h3>月度工资</h3>{detail.monthlySummaries.length === 0 ? <div className="empty-state">暂无工资记录。</div> : <div className="data-table-wrap"><table className="data-table"><thead><tr><th>月份</th><th>记录</th><th>已申报</th><th>待审</th><th className="table-priority">已通过实发</th><th>已驳回</th></tr></thead><tbody>{detail.monthlySummaries.map((summary) => <tr key={summary.month}><td>{summary.month}</td><td>{summary.recordCount}</td><td><CurrencyAmountsView amounts={summary.submittedAmounts} /></td><td><CurrencyAmountsView amounts={summary.pendingAmounts} /></td><td className="table-priority"><CurrencyAmountsView amounts={summary.approvedAmounts} deductions={summary.deductionAmounts} /></td><td><CurrencyAmountsView amounts={summary.rejectedAmounts} /></td></tr>)}</tbody></table></div>}</section>
 
-            <section className="detail-section"><h3>{month} 申报记录</h3>{monthRecords.length === 0 ? <div className="empty-state">该月份没有申报记录。</div> : <div className="employee-record-list">{monthRecords.map((record) => <article key={record.id}><header><strong>{record.workDate} · {getDepartmentLabel(record.departmentKey, record.departmentLabel)}</strong><span className={`status-badge status-badge--${STATUS[record.status].tone}`}>{STATUS[record.status].label}</span></header><DeductionNotice record={record} /><p>{getApplyTypeLabel(record.applyType)} · 负责人 {record.checkUser} · <Money amount={record.finalSalary} currency={record.currency} /></p><p className="record-provenance">{salarySourceLabel(record.source)}{record.createdByName ? ` · ${record.createdByName}` : ''}</p>{record.workContent && <p><b>工作内容：</b>{record.workContent}</p>}{record.memo && <p><b>员工备注：</b>{record.memo}</p>}{record.auditMemo && <p><b>审核备注：</b>{record.auditMemo}</p>}{record.attachments.length > 0 && <div className="attachment-links">{record.attachments.map((key, index) => <a key={key} href={appPath(`/api/files?key=${encodeURIComponent(key)}`)} target="_blank" rel="noreferrer">申报附件 {index + 1}</a>)}</div>}</article>)}</div>}</section>
+            <section className="detail-section"><h3>{month} 申报记录</h3>{monthRecords.length === 0 ? <div className="empty-state">该月份没有申报记录。</div> : <div className="employee-record-list">{monthRecords.map((record) => <article key={record.id}><header><strong>{record.workDate} · {getDepartmentLabel(record.departmentKey, record.departmentLabel)}</strong><span className={`status-badge status-badge--${STATUS[record.status].tone}`}>{STATUS[record.status].label}</span></header><p>{getApplyTypeLabel(record.applyType)} · 负责人 {record.checkUser} · <Money amount={record.finalSalary} currency={record.currency} /></p><p className="record-provenance">{salarySourceLabel(record.source)}{record.createdByName ? ` · ${record.createdByName}` : ''}</p>{record.workContent && <p><b>工作内容：</b>{record.workContent}</p>}{record.memo && <p><b>员工备注：</b>{record.memo}</p>}{record.auditMemo && <p><b>审核备注：</b>{record.auditMemo}</p>}{record.attachments.length > 0 && <div className="attachment-links">{record.attachments.map((key, index) => <a key={key} href={appPath(`/api/files?key=${encodeURIComponent(key)}`)} target="_blank" rel="noreferrer">申报附件 {index + 1}</a>)}</div>}</article>)}</div>}</section>
 
             <AuditTrailPanel logs={monthAudit} title={`${detail.user.displayName} · ${month} 操作记录`} />
           </>}

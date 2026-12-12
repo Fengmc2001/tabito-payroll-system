@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { chromium, webkit } from 'playwright';
 import { strFromU8, unzipSync } from 'fflate';
-import { createRecord, defaultPayrollMonth } from '../app/lib/payroll.ts';
+import { createRecord, defaultPayrollMonth, previousMonth } from '../app/lib/payroll.ts';
 
 const engine = process.env.PAYROLL_TEST_ENGINE || 'chromium';
 const month = defaultPayrollMonth();
@@ -62,7 +62,7 @@ const shown = async (page, route, locator) => {
 async function geometry(page) {
   const result = await page.evaluate(() => ({
     fits: document.documentElement.scrollWidth <= innerWidth + 1,
-    panels: Array.from(document.querySelectorAll('.deduction-dialog,.deduction-summary,.deduction-notice,.time-picker'))
+    panels: Array.from(document.querySelectorAll('.deduction-dialog,.deduction-summary,.time-picker'))
       .filter(el => el.getClientRects().length).every(el => el.getBoundingClientRect().left >= -1 && el.getBoundingClientRect().right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1)
   }));
   assert.deepEqual(result, {fits:true, panels:true});
@@ -83,59 +83,111 @@ async function verify() {
     if (approve) await call(admin.context, '/api/review/salary-records/' + record.id, 'PATCH', {decision:'approve', expectedUpdatedAt:record.updatedAt});
     return record.id;
   };
-  const yen = await add('05', 12000, 'JPY', '共通数学 · 第 5 回', '线下授课，含答疑');
-  const yuan = await add('08', 500, 'CNY', '讲义校对', '期末习题');
-  await add('12', 3000, 'JPY', '补课', '长备注'.repeat(90));
-  await add('11', 3600, 'JPY', '共通物理', '线上课', false);
-  const row = id => a.locator('[data-record-id="' + id + '"]');
   const dialog = a.locator('.deduction-dialog');
-  await shown(a, '/review/salary', row(yen));
-  assert.equal(await a.locator('.review-table-row--pending .review-deduction').count(), 0);
-  await shown(reviewer.page, '/review/salary', reviewer.page.locator('[data-record-id="' + yen + '"]'));
-  assert.equal(await reviewer.page.locator('.review-deduction').count(), 0);
-  async function adjust(id, amount, reason, check = false) {
-    await row(id).locator('.review-deduction').tap();
-    const input = dialog.locator('input');
+  const target = a.locator('.delegated-workspace .target-picker select');
+  const create = a.getByRole('button', {name:/添加控除/});
+  const edit = a.getByRole('button', {name:/修改控除/});
+  const summary = t.locator('.deduction-summary');
+  const approved = t.locator('.salary-record-section--approved');
+  const rows = approved.locator('tbody tr');
+  const salaryCard = t.locator('.summary-card--approved');
+  const teacherMonth = t.locator('.salary-workspace input[type=month]');
+  const staffData = () => call(admin.context, '/api/staff/payroll/records?userId=' + userId + '&month=' + month);
+  async function adjust(currency, amount, reason, first = false) {
+    await (first ? create : edit).tap();
+    const input = dialog.getByLabel('控除金额', {exact:true});
+    const note = dialog.getByLabel('控除理由', {exact:true});
     const save = button(dialog, '保存控除');
-    if (check) {
-      await input.fill('12001');
-      await dialog.locator('textarea').fill('保险');
+    await dialog.getByLabel('控除币种', {exact:true}).selectOption(currency);
+    if (first) {
+      await input.fill('0');
+      await note.fill('保险');
       assert.ok(await save.isDisabled());
-      await dialog.locator('textarea').fill('  ');
       await input.fill('500');
+      await note.fill('  ');
       assert.ok(await save.isDisabled());
     }
     await input.fill(String(amount));
-    await dialog.locator('textarea').fill(reason);
+    await note.fill(reason);
+    assert.ok(await save.isEnabled());
     await geometry(a);
-    if (check) await shot(a, 'admin');
+    if (first) assert.match(await dialog.innerText(), /待控除/);
+    if (amount === 1500) {
+      assert.match(await dialog.innerText(), /13,500/);
+      await shot(a, 'admin');
+    }
     await save.tap();
     await dialog.waitFor({state:'hidden'});
-    assert.match(await row(id).innerText(), /修改控除/);
+    await edit.waitFor();
+    const {deduction} = await staffData();
+    assert.deepEqual([deduction.userId,deduction.month,deduction.currency,deduction.amount,deduction.reason],
+      [userId,month,currency,amount,reason]);
   }
-  await adjust(yen, 1000, '年金', true);
-  await adjust(yen, 1500, '年金及保险费');
-  await button(row(yen), '展开详情').tap();
-  await button(a, '作废').tap();
-  const voidDialog = a.getByRole('dialog', {name:'作废工资'});
-  assert.match(await voidDialog.innerText(), /10,500/);
-  assert.match(await voidDialog.innerText(), /1,500/);
-  await button(voidDialog, '取消').tap();
-  await row(yen).locator('.review-table-details button').tap();
+  async function refreshTeacher(visibleText) {
+    await button(t, '刷新状态').tap();
+    await summary.filter({hasText:visibleText}).waitFor();
+    assert.equal(await summary.count(), 1);
+  }
+  await shown(t, '/pay/salary', salaryCard);
+  assert.equal(await summary.count(), 0);
+  assert.equal(await t.getByRole('button',{name:/添加控除|修改控除/}).count(), 0);
+  await shown(a, '/pay/salary/single', create);
+  await target.selectOption(userId);
+  await adjust('JPY', 16000, '保险费', true);
+  const pre = await staffData();
+  assert.equal(pre.records.length, 0);
+  await refreshTeacher('保险费');
+  assert.match(await summary.innerText(), /16,000/);
+  assert.match(await summary.innerText(), /待控除/);
+  assert.equal(await rows.count(), 0);
+  await summary.evaluate(el => el.scrollIntoView({block:'center'}));
+  await shot(t,'pre');
+  await teacherMonth.fill(previousMonth(month));
+  await summary.waitFor({state:'detached'});
+  await teacherMonth.fill(month);
+  await summary.waitFor();
+  await target.selectOption(reviewer.account.id);
+  await create.waitFor();
+  assert.equal(await a.locator('.deduction-summary').count(), 0);
+  await target.selectOption(userId);
+  await edit.waitFor();
+  await shown(reviewer.page, '/pay/salary', reviewer.page.locator('.salary-workspace'));
+  assert.equal(await reviewer.page.locator('.deduction-summary').count(), 0);
+  console.log(engine, 'pre-registration, mandatory amount/reason, employee and month isolation passed');
+
+  const yen = await add('05', 12000, 'JPY', '共通数学 · 第 5 回', '线下授课，含答疑');
+  await add('08', 500, 'CNY', '讲义校对', '期末习题');
+  await add('12', 3000, 'JPY', '补课', '长备注'.repeat(90));
+  await add('11', 3600, 'JPY', '共通物理', '线上课', false);
+  await refreshTeacher('15,000');
+  assert.match(await summary.innerText(), /待控除[\s\S]*1,000/);
+  assert.match(await salaryCard.innerText(), /JPY\s*0/);
+  assert.match(await salaryCard.innerText(), /CNY\s*500/);
+  await a.reload();
+  await edit.waitFor();
   await a.setViewportSize({width:320,height:568});
-  await adjust(yuan, 500, '保险费');
-  console.log(engine, 'admin set/edit, mandatory reason, upper limit, reviewer UI passed');
-  const summary = t.locator('.deduction-summary');
-  await shown(t, '/pay/salary', summary);
-  assert.match(await summary.innerText(), /年金及保险费/);
+  await adjust('CNY', 500, '保险费调整');
+  await refreshTeacher('保险费调整');
+  assert.match(await salaryCard.innerText(), /JPY\s*15,000/);
+  assert.match(await salaryCard.innerText(), /CNY\s*0/);
+  await a.setViewportSize({width:390,height:844});
+  await adjust('JPY', 1500, '年金及保险费');
+  await refreshTeacher('年金及保险费');
   assert.match(await summary.innerText(), /13,500/);
-  assert.match(await t.locator('.summary-card--approved').innerText(), /CNY\s*0/);
-  const approved = t.locator('.salary-record-section--approved');
-  const rows = approved.locator('tbody tr');
-  assert.match(await rows.first().innerText(), /保险费/);
-  assert.match(await rows.nth(1).innerText(), /共通数学/);
-  assert.match(await rows.nth(1).innerText(), /线下授课，含答疑/);
+  assert.doesNotMatch(await summary.innerText(), /待控除/);
+  assert.match(await salaryCard.innerText(), /JPY\s*13,500/);
+  assert.match(await salaryCard.innerText(), /CNY\s*500/);
+  assert.equal(await rows.count(), 3);
+  assert.doesNotMatch(await approved.locator('tbody').innerText(), /控除|年金及保险费|10,500/);
+  const math = rows.filter({hasText:'共通数学'});
+  assert.match(await math.innerText(), /12,000/);
+  assert.match(await math.innerText(), /线下授课，含答疑/);
   assert.match(await t.locator('.salary-record-section--pending').innerText(), /共通物理/);
+  const {records,monthlyDeductions} = await call(teacher.context,'/api/salary-records');
+  assert.equal(monthlyDeductions.length,1);
+  assert.equal(monthlyDeductions[0].amount,1500);
+  assert.equal(records.some(record => record.deduction != null),false);
+  console.log(engine, 'monthly deduction counted once, full deduction, shortfall and currency changes passed');
   for (const [width,height] of [[320,568],[375,812],[390,844],[430,932],[844,390]]) {
     await t.setViewportSize({width,height});
     await geometry(t);
@@ -147,16 +199,16 @@ async function verify() {
       await shot(t, 'teacher');
     }
   }
-  await t.setViewportSize({width: 390, height: 844});
-  const more = rows.last().locator('.salary-text-more');
+  await t.setViewportSize({width:390,height:844});
+  const more = rows.filter({hasText:'补课'}).locator('.salary-text-more');
   await more.locator('summary').tap();
   assert.equal(await more.locator(':scope > span').innerText(), '长备注'.repeat(90));
   await more.locator('summary').tap();
-  await button(rows.nth(1), '详情与审批记录').tap();
+  await button(math, '详情与审批记录').tap();
   const detail = t.locator('.record-detail-modal');
-  await detail.locator('.deduction-notice').first().waitFor();
-  assert.match(await detail.innerText(), /10,500/);
-  assert.match(await detail.innerText(), /年金及保险费/);
+  await detail.locator('.record-detail-grid').first().waitFor();
+  assert.match(await detail.innerText(), /12,000/);
+  assert.doesNotMatch(await detail.innerText(), /控除|年金及保险费/);
   await geometry(t);
   await shot(t, 'details');
   await button(detail, '关闭详情').tap();
@@ -170,42 +222,72 @@ async function verify() {
   const picker = t.locator('.time-picker');
   await button(picker, '09').tap();
   await shot(t, 'time');
+  await t.setViewportSize({width:568,height:320});
+  await geometry(t);
+  await shot(t,'landscape');
   await button(picker, '09:35').tap();
   await picker.waitFor({state:'hidden'});
   assert.equal(await start.innerText(), '09:35');
+  await t.setViewportSize({width:390,height:844});
+  await start.evaluate(el => el.scrollIntoView({block:'center'}));
+  await shot(t,'after');
   await button(t.locator('.record-modal'), '取消').tap();
-  await shown(t, '/pay/history', t.locator('.history-workspace input[type=month]'));
-  await t.locator('input[type=month]').fill(month);
+  const historyMonth = t.locator('.history-workspace input[type=month]');
+  await shown(t, '/pay/history', historyMonth);
+  await historyMonth.fill(month);
   await summary.waitFor();
-  assert.match(await t.locator('.history-item').first().innerText(), /控除理由/);
+  assert.match(await summary.innerText(), /年金及保险费/);
+  assert.match(await salaryCard.innerText(), /13,500/);
+  assert.equal(await t.locator('.history-item').count(), 3);
+  assert.doesNotMatch(await t.locator('.history-list').innerText(), /控除|年金及保险费/);
+  assert.ok(await summary.evaluate(el => el.getBoundingClientRect().top < document.querySelector('.history-item').getBoundingClientRect().top));
   await geometry(t);
-  console.log(engine, 'teacher views, priority, history, zero payout, long notes and touch input passed');
-  await a.setViewportSize({width:390, height:844});
+  await summary.evaluate(el=>el.scrollIntoView({block:'start'}));
+  await shot(t,'history');
+  console.log(engine, 'teacher details, history priority, scroll, long notes and touch input passed');
+
+  const recordSelector = '[data-record-id="' + yen + '"]';
+  const row = a.locator(recordSelector);
+  await shown(a, '/review/salary', row);
+  await shown(reviewer.page, '/review/salary', reviewer.page.locator(recordSelector));
+  for (const page of [a,reviewer.page]) {
+    assert.equal(await page.getByRole('button',{name:/添加控除|设置控除|修改控除/}).count(),0);
+    assert.doesNotMatch(await page.locator(recordSelector).innerText(), /控除|年金及保险费/);
+  }
+  await button(row, '展开详情').tap();
+  await button(a, '作废').tap();
+  const voidDialog = a.getByRole('dialog', {name:'作废工资'});
+  assert.match(await voidDialog.innerText(), /12,000/);
+  assert.doesNotMatch(await voidDialog.innerText(), /10,500|年金及保险费/);
+  await button(voidDialog, '取消').tap();
   await shown(a, '/review/summary', a.locator('.summary-records'));
   assert.match(await a.locator('.transfer-sheet__summary').innerText(), /13,500/);
   const result = await call(admin.context, '/api/staff/transfer-sheet?month=' + month + '&scope=all');
-  assert.deepEqual(result.rows.find(r=>r.user.id===userId).approvedAmounts,{JPY:13500,CNY:0});
+  assert.deepEqual(result.rows.find(r=>r.user.id===userId).approvedAmounts,{JPY:13500,CNY:500});
   const download = a.waitForEvent('download');
   await button(a, '导出 Excel').tap();
   const workbook = unzipSync(readFileSync(await (await download).path()));
   const detailXML = Object.entries(workbook).filter(([n])=>n.startsWith('xl/worksheets/')).map(([,v])=>strFromU8(v)).join('');
-  for (const expected of ['控除金额','控除理由','实发金额','年金及保险费','<v>10500</v>','<v>13500</v>']) assert.ok(detailXML.includes(expected), expected);
-  await shown(a, '/review/salary', row(yen));
-  await row(yen).locator('.review-deduction').tap();
+  for (const expected of ['月度控除','控除理由','实发','年金及保险费','<v>12000</v>','<v>13500</v>','<v>500</v>']) assert.ok(detailXML.includes(expected), expected);
+  assert.ok(!detailXML.includes('<v>10500</v>'));
+  await shown(a, '/pay/salary/single', edit);
+  await edit.tap();
   await button(dialog, '撤销控除').tap();
   assert.ok(await button(dialog, '确认撤销').isDisabled());
-  await dialog.locator('textarea').fill('已另行缴纳');
+  await dialog.getByLabel('撤销理由', {exact:true}).fill('已另行缴纳');
   await button(dialog, '确认撤销').tap();
   await dialog.waitFor({state:'hidden'});
+  await create.waitFor();
   await t.reload();
-  await t.locator('input[type=month]').fill(month);
-  await summary.waitFor();
-  assert.doesNotMatch(await summary.innerText(), /年金及保险费/);
-  const history = await call(teacher.context, '/api/salary-records/' + yen + '/history');
-  assert.equal(history.history[0].record.deduction.reason, '已另行缴纳');
-  assert.equal(history.record.deduction.amount, 0);
+  await historyMonth.fill(month);
+  await t.locator('.history-item').first().waitFor();
+  assert.equal(await summary.count(),0);
+  assert.match(await salaryCard.innerText(), /15,000/);
+  const restored = await call(teacher.context,'/api/salary-records');
+  assert.deepEqual(restored.monthlyDeductions, []);
+  assert.equal(restored.records.length,4);
   assert.deepEqual(errors,[]);
-  console.log(engine,'Excel, reconciliation, removal and teacher audit trail passed');
+  console.log(engine,'review, Excel, reconciliation and removal without changing individual records passed');
 }
 try {
   seed();

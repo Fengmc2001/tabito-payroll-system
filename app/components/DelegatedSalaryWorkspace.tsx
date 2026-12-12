@@ -1,5 +1,6 @@
 'use client';
 import { NumberInput, TravelFields } from './PayrollInputs';
+import { DeductionDialog, DeductionSummary } from './SalaryDeduction';
 import { TimeInput } from './TimeInput';
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,6 +13,7 @@ import {
   DepartmentOption,
   FixedPayrollSchedule,
   ManagedUser,
+  MonthlyDeduction,
   PayrollBatchMode,
   PayrollScheduleSession,
   ProxyPayrollBatchInput,
@@ -74,6 +76,7 @@ export function DelegatedSalaryWorkspace({
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [targetUserId, setTargetUserId] = useState('');
   const [records, setRecords] = useState<SalaryRecord[]>([]);
+  const [deduction, setDeduction] = useState<MonthlyDeduction | null>();
   const [rules, setRules] = useState<RecurringPayrollRule[]>([]);
   const [departments, setDepartments] = useState<DepartmentOption[]>([]);
   const [workManagers, setWorkManagers] = useState<WorkManagerOption[]>([]);
@@ -131,13 +134,13 @@ export function DelegatedSalaryWorkspace({
 
   const fetchTargetData = useCallback(async (selection: DelegatedSelection) => {
     if (!selection.targetUserId) {
-      return { records: [] as SalaryRecord[], rules: [] as RecurringPayrollRule[] };
+      return { records: [] as SalaryRecord[], rules: [] as RecurringPayrollRule[], deduction: undefined };
     }
     const [recordResult, ruleResult] = await Promise.all([
-      apiRequest<{ records: SalaryRecord[] }>(`/api/staff/payroll/records?userId=${encodeURIComponent(selection.targetUserId)}&month=${encodeURIComponent(selection.month)}`),
+      apiRequest<{ records: SalaryRecord[]; deduction: MonthlyDeduction | null }>(`/api/staff/payroll/records?userId=${encodeURIComponent(selection.targetUserId)}&month=${encodeURIComponent(selection.month)}`),
       apiRequest<{ rules: RecurringPayrollRule[] }>(`/api/staff/payroll/rules?userId=${encodeURIComponent(selection.targetUserId)}`),
     ]);
-    return { records: recordResult.records, rules: ruleResult.rules };
+    return { records: recordResult.records, rules: ruleResult.rules, deduction: recordResult.deduction ?? null };
   }, []);
 
   const refreshTarget = useCallback(async (quiet = false, expectedSelectionRevision?: number) => {
@@ -153,6 +156,7 @@ export function DelegatedSalaryWorkspace({
       ]);
       if (requestRevision.current !== revision || selectionRef.current.revision !== selection.revision) return false;
       setRecords(result.records);
+      setDeduction(result.deduction);
       setRules(result.rules);
       setUsers(userResult.users.filter((user) => (selfMode ? user.id === currentUserId : user.id !== currentUserId)));
       setDepartments(optionResult.departments);
@@ -179,6 +183,7 @@ export function DelegatedSalaryWorkspace({
     void fetchTargetData(selection).then((result) => {
       if (requestRevision.current !== revision || selectionRef.current.revision !== selection.revision) return;
       setRecords(result.records);
+      setDeduction(result.deduction);
       setRules(result.rules);
     }).catch((error) => {
       if (requestRevision.current !== revision || selectionRef.current.revision !== selection.revision) return;
@@ -195,6 +200,7 @@ export function DelegatedSalaryWorkspace({
     if (!await confirmPageLeave()) return;
     updateSelection({ month: nextMonth });
     setMonth(nextMonth);
+    setDeduction(undefined);
     setRecords([]);
     setNotice('');
     setEditing(null);
@@ -204,6 +210,7 @@ export function DelegatedSalaryWorkspace({
     if (busy || value === targetUserId || !await confirmPageLeave()) return;
     updateSelection({ targetUserId: value });
     setTargetUserId(value);
+    setDeduction(undefined);
     setRecords([]);
     setRules([]);
     setNotice('');
@@ -294,6 +301,15 @@ export function DelegatedSalaryWorkspace({
 
   return <section className="content-card delegated-workspace">
     {mode === 'single' ? <SingleWorkspace
+      key={selectionRevision}
+      deduction={deduction}
+      onDeductionRefresh={async () => {
+        if (!await refreshTarget(true, selectionRevision)) {
+          setDeduction(undefined);
+          setNoticeTone('error');
+          setNotice('暂时无法核对控除，请点击刷新后确认。');
+        }
+      }}
       month={month}
       setMonth={changeMonth}
       users={users}
@@ -353,6 +369,8 @@ export function DelegatedSalaryWorkspace({
 }
 
 function SingleWorkspace({
+  deduction,
+  onDeductionRefresh,
   month,
   setMonth,
   users,
@@ -371,6 +389,8 @@ function SingleWorkspace({
   onDelete,
   onReopen,
 }: {
+  deduction: MonthlyDeduction | null | undefined;
+  onDeductionRefresh: () => Promise<void>;
   month: string;
   setMonth: (value: string) => void;
   users: ManagedUser[];
@@ -389,7 +409,8 @@ function SingleWorkspace({
   onDelete: (id: string) => void;
   onReopen: (record: SalaryRecord) => void;
 }) {
-  const summary = useMemo(() => summarize(records), [records]);
+  const [adjusting, setAdjusting] = useState(false);
+  const summary = summarize(records, deduction);
   const drafts = records.filter((record) => record.status === 1);
   const pending = records.filter((record) => record.status === 2);
   const approved = records.filter((record) => record.status === 3);
@@ -401,6 +422,8 @@ function SingleWorkspace({
         <TargetPicker users={users} value={targetUserId} onChange={setTargetUserId} disabled={busy} />
         <label className="month-picker"><span>申报月份</span><input type="month" value={month} disabled={busy} onBlur={(event) => { event.currentTarget.value = month; }} onChange={(event) => { const next = event.target.value || defaultPayrollMonth(); event.target.value = month; setMonth(next); }} /></label>
         <button type="button" className="secondary-button button-with-icon" disabled={busy || !targetUserId} onClick={onRefresh}><RefreshCw size={15} />刷新</button>
+        <button type="button" className="secondary-button" disabled={busy || !target || target.status !== 'active' || deduction === undefined}
+          onClick={() => setAdjusting(true)}>{deduction?.amount ? '修改控除' : '添加控除'}</button>
         <button type="button" className="primary-button" disabled={busy || !target || target.status !== 'active'} onClick={onNew}>+新增一条</button>
       </div>
     </div>
@@ -409,6 +432,9 @@ function SingleWorkspace({
       message={target.status !== 'active' ? '该账号已停用，只能查看历史记录。' : '该员工的收款资料尚未完成，可保存草稿，暂不能提交审核。'}
     />}
     <StatusMessage message={notice} tone={noticeTone} eventId={noticeRevision} />
+    {adjusting && target && deduction !== undefined && <DeductionDialog target={target} month={month} deduction={deduction}
+      records={records} onClose={() => setAdjusting(false)} onRefresh={onDeductionRefresh} />}
+    <DeductionSummary deduction={deduction} records={records} />
     <div className="summary-grid summary-grid--five">
       <SummaryCard label={`${month} 全部记录`} value={<CurrencyAmountsView amounts={summary.total} records={approved} />} />
       <SummaryCard label="未提交" value={<CurrencyAmountsView amounts={summary.draft} />} tone="draft" />
@@ -423,7 +449,7 @@ function SingleWorkspace({
     <div className="salary-status-sections">
       <SalaryStatusSection tone="pending" title="待审核" records={pending} onCopy={onCopy} onReopen={onReopen} />
       <SalaryStatusSection tone="rejected" title="已驳回" records={rejected} onCopy={onCopy} onReopen={onReopen} />
-      <SalaryStatusSection tone="approved" title="已通过" records={approved} onCopy={onCopy} />
+      <SalaryStatusSection tone="approved" title="已通过" deduction={deduction} records={approved} onCopy={onCopy} />
     </div>
   </>;
 }

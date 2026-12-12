@@ -1,4 +1,4 @@
-import { errorResponse, json, listReviewSalaryRecords, requireSession } from '../../../lib/server/payroll-store';
+import { errorResponse, json, listReviewMonthlyDeductions, listReviewSalaryRecords, requireSession } from '../../../lib/server/payroll-store';
 import { SalaryStatus } from '../../../lib/payroll';
 
 export async function GET(request: Request) {
@@ -9,7 +9,8 @@ export async function GET(request: Request) {
       return json({ error: '审核状态筛选无效。' }, { status: 400 });
     }
     const status = statusValue ? Number(statusValue) as SalaryStatus : undefined;
-    return json({ items: await listReviewSalaryRecords(actor, status) });
+    const items = await listReviewSalaryRecords(actor, status);
+    return json({ items, monthlyDeductions: actor.role === 'admin' ? await listReviewMonthlyDeductions(actor) : undefined });
   } catch (error) {
     return errorResponse(error);
   }
