@@ -13,7 +13,7 @@ function equal(actual, expected, label) { assert.deepEqual(actual, expected, lab
 async function req(path, actor, method = 'GET', body, expected = 200) {
   const response = await fetch(base + path, {
     method,
-    headers: { origin: base, ...(actor?.cookie ? { cookie: actor.cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+    headers: { origin: new URL(base).origin, ...(actor?.cookie ? { cookie: actor.cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
