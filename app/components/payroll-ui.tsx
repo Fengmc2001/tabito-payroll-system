@@ -63,6 +63,7 @@ export function auditActionLabel(action: string) {
     'salary.monthly_deduction': '设置或修改月度控除',
     'salary.monthly_deduction_remove': '撤销月度控除',
     'salary.submit': '提交工资审核',
+    'salary.single_submit': '本人单条提交工资',
     'salary.proxy_create': '代他人新建工资',
     'salary.proxy_update': '代他人修改工资',
     'salary.proxy_submit': '代他人提交工资',

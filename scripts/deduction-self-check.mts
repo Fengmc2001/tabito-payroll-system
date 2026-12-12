@@ -193,6 +193,26 @@ try {
   const ownLogs = (await store.listAuditLogs(admin)).filter(log => log.targetType === 'monthly_deduction' && log.detail.subjectUserId === admin.userId);
   equal(ownLogs.map(log => [log.actorUserId, log.detail.amount]),
     [[admin.userId, 0], [admin.userId, 1000], [admin.userId, 1500]], 'self adjustments keep the actor and subject in the audit history');
+
+  const draft = await store.saveProxySalaryRecord(admin, admin.userId, {
+    ...createRecord(admin.userId), workDate: month + '-16', departmentKey: 'dept-teaching', checkUserId: reviewer.userId,
+    workContent: '授课', applyType: 2, currency: 'JPY', rate: 1000, amount: 1,
+    includeTravel: true, includeSubsidies: true, travelStart: '新宿', travelEnd: '中野', travelFee: 400,
+  }, false);
+  equal((await store.getTravelDefaults(admin, admin.userId, 'JPY'))?.travelFee, 400, 'self draft supplies the travel default');
+  const submitted = await store.saveProxySalaryRecord(admin, admin.userId, { ...draft, travelFee: 500 }, true);
+  equal((await store.getTravelDefaults(admin, admin.userId, 'JPY'))?.travelFee, 500, 'direct self submission remembers the final edited fare');
+  equal(submitted.status, 2, 'editing and submitting a self draft keeps it pending approval');
+  await assert.rejects(store.saveProxySalaryRecord(admin, admin.userId, submitted, false), /已提交/);
+  const protectedDraft = await store.saveProxySalaryRecord(admin, admin.userId,
+    { ...draft, id: createRecord(admin.userId).id }, false);
+  for (const source of ['platform-subsidy', 'lesson-forecast']) {
+    db.prepare("UPDATE payroll_salary_records SET data_json = json_set(data_json, '$.source', ?) WHERE id = ?").run(source, protectedDraft.id);
+    const auto = await store.getSalaryRecord(admin.userId, protectedDraft.id);
+    await assert.rejects(store.saveProxySalaryRecord(admin, admin.userId, { ...auto, rate: 2000 }, true), /平台使用补贴|课时预报/);
+    await assert.rejects(store.deleteProxySalaryRecord(admin, admin.userId, auto.id, auto.updatedAt), /平台使用补贴|课时预报/);
+    checks += 2;
+  }
   console.log(`Monthly deduction self-check passed: ${checks} checks`);
 } finally {
   db.close();

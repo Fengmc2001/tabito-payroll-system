@@ -599,11 +599,11 @@ async function latestSubsidyRecord(actor: SessionActor, userId: string, currency
       SELECT h.data_json, r.currency, h.created_at AS saved_at, h.id AS sequence
         FROM payroll_record_history h JOIN payroll_salary_records r ON r.id = h.record_id
         WHERE r.user_id = ? AND r.status != 5 AND h.status IN (1,2)
-          AND h.action IN ('salary.create','salary.update','salary.proxy_create','salary.proxy_update','salary.proxy_submit','salary.proxy_batch_create','salary.proxy_batch_submit','salary.rule_generate')
+          AND h.action IN ('salary.create','salary.update','salary.proxy_create','salary.proxy_update','salary.single_submit','salary.proxy_submit','salary.proxy_batch_create','salary.proxy_batch_submit','salary.rule_generate')
       UNION ALL
       SELECT data_json, currency, created_at, 0 FROM payroll_salary_records r WHERE user_id = ? AND status IN (1,2,3,4)
         AND NOT EXISTS (SELECT 1 FROM payroll_record_history h WHERE h.record_id = r.id AND h.status IN (1,2)
-          AND h.action IN ('salary.create','salary.update','salary.proxy_create','salary.proxy_update','salary.proxy_submit','salary.proxy_batch_create','salary.proxy_batch_submit','salary.rule_generate'))
+          AND h.action IN ('salary.create','salary.update','salary.proxy_create','salary.proxy_update','salary.single_submit','salary.proxy_submit','salary.proxy_batch_create','salary.proxy_batch_submit','salary.rule_generate'))
     ) WHERE COALESCE(json_extract(data_json, '$.currency'), currency, 'JPY') = ?
       AND (COALESCE(json_extract(data_json, '$.includeSubsidies'), json_extract(data_json, '$.includeTravel')) = 1 OR
         (json_type(data_json, '$.includeSubsidies') IS NULL AND json_type(data_json, '$.includeTravel') IS NULL AND json_extract(data_json, '$.travelFee') > 0))
@@ -954,7 +954,7 @@ export async function saveProxySalaryRecord(
   };
   const auditId = newId('audit');
   const auditAction = isSelf
-    ? (submit ? 'salary.submit' : existing ? 'salary.update' : 'salary.create')
+    ? (submit ? 'salary.single_submit' : existing ? 'salary.update' : 'salary.create')
     : (submit ? 'salary.proxy_submit' : existing ? 'salary.proxy_update' : 'salary.proxy_create');
   if (existing) {
     const statements = [db.prepare(`UPDATE payroll_salary_records SET status = ?, work_date = ?, final_salary = ?, currency = ?,
@@ -2185,7 +2185,7 @@ export async function listReviewSalaryRecords(
   if (status === 5) { requireRole(actor, ['admin']); allowedStatuses.push(5); }
   if (status && !allowedStatuses.includes(status)) throw new ApiError(400, '审核状态筛选无效。');
   const submissionTime = `(SELECT MAX(h.created_at) FROM payroll_record_history h WHERE h.record_id = r.id
-    AND h.status = 2 AND h.action IN ('salary.submit','salary.proxy_submit','salary.proxy_batch_submit','salary.rule_generate')) AS submitted_at`;
+    AND h.status = 2 AND h.action IN ('salary.submit','salary.single_submit','salary.proxy_submit','salary.proxy_batch_submit','salary.rule_generate')) AS submitted_at`;
   const query = status
     ? `SELECT r.id, r.user_id, r.status, r.currency, r.reviewer_user_id, r.data_json, u.email, u.profile_json, ${submissionTime}
        FROM payroll_salary_records r JOIN payroll_users u ON u.id = r.user_id
@@ -2317,7 +2317,7 @@ export async function getRecordHistory(actor: SessionActor, id: string): Promise
     WHERE ${recordAccessSql(actor)} AND l.subject_user_id = r.user_id
       AND ((l.target_type = 'salary_record' AND l.target_id = r.id) OR EXISTS (SELECT 1 FROM json_each(l.detail_json, '$.recordIds') WHERE value = r.id))
       AND l.action LIKE 'salary.%'
-      AND (r.user_id = ? OR ? = 'admin' OR l.action IN ('salary.submit','salary.approve','salary.reject','salary.reassign','salary.proxy_submit','salary.proxy_batch_submit','salary.rule_generate'))
+      AND (r.user_id = ? OR ? = 'admin' OR l.action IN ('salary.submit','salary.approve','salary.reject','salary.reassign','salary.single_submit','salary.proxy_submit','salary.proxy_batch_submit','salary.rule_generate'))
       AND NOT EXISTS (SELECT 1 FROM payroll_record_history h WHERE h.record_id = r.id AND h.action = l.action AND h.created_at = l.created_at)
     ORDER BY l.created_at DESC`).bind(id, actor.userId, actor.role).all<{
       id: string; action: string; created_at: string; audit_memo: string | null; email: string | null; profile_json: string | null;
