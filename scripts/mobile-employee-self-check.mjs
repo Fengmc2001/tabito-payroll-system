@@ -157,14 +157,23 @@ try {
     await geometry(page, `${width} salary after closing all details`, width);
     if (engine !== 'webkit') {
       const cdp = await context.newCDPSession(page);
-      // Chromium can acknowledge a gesture before the compositor publishes the new viewport.
+      // Move two real touch points apart over successive frames. The built-in
+      // synthesized pinch can complete without changing the viewport on Linux.
       await page.waitForFunction(() => !document.querySelector('.record-detail-modal') && document.body.style.overflow !== 'hidden');
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      await cdp.send('Input.synthesizePinchGesture', {
-        x: Math.floor(width / 2), y: Math.floor(height / 2), scaleFactor: 1.7, relativeSpeed: 400, gestureSourceType: 'touch',
+      const x = Math.floor(width / 2), y = Math.floor(height / 2);
+      const touch = (type, radius) => cdp.send('Input.dispatchTouchEvent', {type,
+        touchPoints: radius ? [{id: 1, x: x - radius, y}, {id: 2, x: x + radius, y}] : [],
       });
+      await touch('touchStart', 40);
+      for (let radius = 45; radius <= 120; radius += 5) {
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+        await touch('touchMove', radius);
+      }
+      await touch('touchEnd', 0);
       await page.waitForFunction(() => visualViewport.scale > 1.2, undefined, {timeout: 5000});
-      equal(await page.evaluate(() => visualViewport.scale > 1.2), true, `${width}: mobile pinch actually zooms in`);
+      const zoom = await page.evaluate(() => visualViewport.scale);
+      equal(zoom > 1.2, true, `${width}: mobile pinch actually zooms in`);
+      console.log(`PASS: ${width}px two-finger zoom to ${zoom.toFixed(2)}x`);
       await page.locator('.salary-table-wrap').first().evaluate(element => {element.scrollLeft = element.scrollWidth;});
       await cdp.send('Emulation.setPageScaleFactor', {pageScaleFactor: 1});
       await page.waitForFunction(() => Math.abs(visualViewport.scale - 1) < 0.01);
