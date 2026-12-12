@@ -1,6 +1,6 @@
 import { accountAccess, featuresFromStored, fileAccessSql, fullAccessSql, recordAccessSql, reviewAccessSql, requireReviewWorkspace, requireFeature, requireFullAccess, requirePayrollTarget, recordLifecycleStatements, sqlText } from './access-control';
 import { AccountAccess, RecordHistoryItem } from '../payroll';
-import { env } from 'cloudflare:workers';
+import { env } from './node-runtime-env';
 import { accountAuditQuery } from '../account-audit-query';
 import {
   AccountRole,
@@ -32,7 +32,9 @@ import {
   WorkManagerOption,
   birthdayIsValid,
   createEmptyProfile,
+  createRecord,
   currentMonth,
+  dateInJapan,
   defaultPayrollMonth,
   dateIsValid,
   emptyCurrencyAmounts,
@@ -42,11 +44,35 @@ import {
   monthDateRange,
   monthIsValid,
   mutationRequestIsSameOrigin,
+  platformUsageSubsidyAmount,
+  PLATFORM_SUBSIDY_BASE_CNY,
+  platformSubsidyWorking,
+  PLATFORM_SUBSIDY_STEP_CNY,
+  PLATFORM_SUBSIDY_THRESHOLD,
   normalizePayeeProfile,
   profileBasicsAreReady,
   profileMissingRequirements,
   recalculateRecord,
 } from '../payroll';
+import {
+  LessonForecastOptions,
+  PlatformLessonSession,
+  buildLessonForecastBasis,
+  japanParts,
+  lessonForecastLockedFieldsChanged,
+  lessonForecastMemo,
+  lessonForecastSummary,
+  lessonWorkContent,
+} from '../lesson-forecast';
+import {
+  PlatformNameStatus,
+  platformNameChangeError,
+  platformNameKey,
+  platformNameStatus,
+  platformNameSync,
+  splitPlatformName,
+} from '../platform-login';
+import { platformSiteOrigins } from './platform-login';
 
 type UserRow = {
   features_json?: string;
@@ -430,7 +456,10 @@ export async function getAccount(userId: string) {
   const user = await getUserById(userId);
   if (!user) throw new ApiError(404, '未找到用户。');
   const account = toAccount(user);
-  account.access = await accountAccess(await database(), userId, toRole(user.role));
+  const db = await database();
+  account.access = await accountAccess(db, userId, toRole(user.role));
+  account.platformName = await platformNameFollowed(db, userId);
+  account.passwordSet = !user.password_digest.startsWith(PLATFORM_ONLY_PASSWORD);
   account.profileVersion = await sha256Hex(user.profile_json);
   account.salaryRecords = await listSalaryRecords(userId);
   return account;
@@ -445,6 +474,14 @@ export async function saveProfile(userId: string, input: Profile, expectedProfil
   const user = await getUserById(userId);
   if (!user || user.status !== 'active') throw new ApiError(404, '未找到用户。');
   if (await sha256Hex(user.profile_json) !== expectedProfileVersion) throw new ApiError(409, '资料已在其他页面更新。请先复制未保存的内容，再刷新页面核对后重新修改。');
+  // An account the platform login opened keeps the platform name: only the split between surname and given name may move
+  // (John 2026-12-09「名字直接同步」, 12-10「新老师再做同步」). Accounts that existed before and were linked in the 对应表 keep
+  // their own name and may change it as before (12-10「不要改名」).
+  const followedName = await platformNameFollowed(db, userId);
+  if (followedName !== null) {
+    const nameError = platformNameChangeError(followedName, parseProfile(user.profile_json), profile);
+    if (nameError) throw new ApiError(400, nameError);
+  }
   await assertOwnedFiles(db, userId, [...profile.idFileNames, ...profile.bankFileNames]);
   const now = nextVersionTimestamp(user.updated_at);
   const auditId = newId('audit');
@@ -563,6 +600,8 @@ export async function voidSalaryRecord(
   const record = recordFromRow(row);
   const user = await db.prepare("SELECT role FROM payroll_users WHERE id = ? AND status = 'active'").bind(actor.userId).first<{role: string}>();
   if (!user || (user.role !== 'admin' && record.userId !== actor.userId)) throw new ApiError(403, '没有作废该记录的权限。');
+  if (user.role !== 'admin' && platformSubsidyLockedForOwner(record)) throw new ApiError(403, PLATFORM_SUBSIDY_LOCKED_MESSAGE);
+  if (user.role !== 'admin' && lessonForecastRemovalLockedForOwner(record)) throw new ApiError(403, LESSON_FORECAST_REMOVE_MESSAGE);
   if (![1,3].includes(record.status)) throw new ApiError(409, '待审或驳回记录请先撤回修改；已作废记录不能再次处理。');
   if (!expectedUpdatedAt || expectedUpdatedAt !== record.updatedAt) throw new ApiError(409, '记录已发生变化，请刷新后重试。');
   const reason = cleanStringStrict(reasonInput, 1000, '作废原因');
@@ -608,12 +647,16 @@ export async function saveSalaryRecord(userId: string, input: SalaryRecord) {
     .first<RecordRow>();
   if (anyOwner && anyOwner.user_id !== userId) throw new ApiError(403, '没有操作该工资记录的权限。');
   const existing = anyOwner ? recordFromRow(anyOwner) : null;
+  if (platformSubsidyLockedForOwner(existing)) throw new ApiError(403, PLATFORM_SUBSIDY_LOCKED_MESSAGE);
   if (existing && existing.status !== 1) throw new ApiError(409, '已提交的工资记录不可修改。');
   if (existing && input.updatedAt !== existing.updatedAt) {
     throw new ApiError(409, '该记录已经发生变化，请刷新后重试。');
   }
 
   const sanitized = await sanitizeSalaryRecord(db, userId, input, existing);
+  if (existing && lessonForecastFieldsLockedForOwner(existing) && lessonForecastLockedFieldsChanged(existing, sanitized)) {
+    throw new ApiError(403, LESSON_FORECAST_LOCKED_MESSAGE);
+  }
   const record: SalaryRecord = {
     ...sanitized,
     createdByUserId: existing?.createdByUserId || userId,
@@ -654,6 +697,8 @@ export async function saveSalaryRecord(userId: string, input: SalaryRecord) {
 export async function deleteSalaryRecord(userId: string, id: string, expectedUpdatedAt?: string) {
   const db = await database();
   const existing = await getSalaryRecord(userId, id);
+  if (platformSubsidyLockedForOwner(existing)) throw new ApiError(403, PLATFORM_SUBSIDY_LOCKED_MESSAGE);
+  if (lessonForecastRemovalLockedForOwner(existing)) throw new ApiError(403, LESSON_FORECAST_REMOVE_MESSAGE);
   if (existing.status !== 1) throw new ApiError(409, '仅未提交记录可以删除。');
   if (await db.prepare("SELECT id FROM payroll_record_history WHERE record_id = ? AND status != 1 LIMIT 1").bind(id).first()) {
     await voidSalaryRecord({userId, role: 'employee'}, id, expectedUpdatedAt ?? '', '申报人移除', false);
@@ -1119,6 +1164,721 @@ export async function deleteRecurringPayrollRule(actor: SessionActor, id: string
   if (!mutation.meta.changes) throw new ApiError(409, '该规律已发生变化，请刷新后重试。');
 }
 
+// 平台使用补贴 (John 2026-12-09). Once a month, for the month that just ended, the scheduler
+// (platform-subsidy-scheduler.ts) counts the platform's normal student accounts and calls this. One salary record
+// per month for the configured recipient: 定给 (applyType 6), CNY, dated the last day of the month, saved as a draft
+// unless the configuration says to submit. A claim in payroll_settings (platform_usage_subsidy:<month>) makes it
+// run once per month whatever happens: below the threshold or with a hand-filled subsidy already there, the claim
+// records why nothing was created. Never touches other records.
+export type PlatformUsageSubsidyInput = {
+  month: string;
+  headcount: number;
+  countedAt: string;
+  recipientUserId: string;
+  checkUserId: string;
+  departmentKey: string;
+  submit: boolean;
+  trigger: 'scheduled' | 'manual';
+};
+
+export type PlatformUsageSubsidyResult = {
+  month: string;
+  status: 'generated' | 'below-threshold' | 'manual-exists' | 'already-claimed';
+  headcount: number;
+  amount: number;
+  recordId: string | null;
+};
+
+export const PLATFORM_SUBSIDY_CLAIM_PREFIX = 'platform_usage_subsidy:';
+export const PLATFORM_SUBSIDY_CONTENT_PREFIX = '平台使用补贴';
+// System-generated subsidy records are declared by the scheduler: the recipient only looks at them (2026-12-09:
+// declared automatically, nothing for the recipient to edit); an administrator handles a rejected one.
+export const PLATFORM_SUBSIDY_LOCKED_MESSAGE = '平台使用补贴由系统自动申报，本人不能修改、撤回或删除；有问题请联系管理员。';
+function platformSubsidyLockedForOwner(record: { source?: string } | null | undefined) {
+  return record?.source === 'platform-subsidy';
+}
+
+// Exported for one-off maintenance (restating a month generated under the old ×0.7 rule) so its texts match a fresh generation.
+export function platformSubsidyMemo(month: string, headcount: number) {
+  const working = platformSubsidyWorking(month, headcount);
+  return `系统按平台月底正常学生账号自动生成并提交。统计时间 ${working.countedAt}，计入 ${headcount} 个（试听、测试账号由平台管理员标为不计入，不在此数内）。`
+    + `规则：${working.rule}。计算：${working.steps.join('；')}。`;
+}
+
+export function platformSubsidyContent(month: string, headcount: number, workDate: string) {
+  const [, monthNumber, day] = workDate.split('-').map(Number);
+  const extra = headcount - PLATFORM_SUBSIDY_THRESHOLD;
+  // No ×0.7 since John 2026-12-10「不乘0.7了」; records generated before keep their 「(…)×0.7」 (see platformSubsidyFormulaIsLegacy).
+  const formula = extra > 0
+    ? `${PLATFORM_SUBSIDY_BASE_CNY.toLocaleString('en-US')}＋${extra}×${PLATFORM_SUBSIDY_STEP_CNY}`
+    : PLATFORM_SUBSIDY_BASE_CNY.toLocaleString('en-US');
+  return `${PLATFORM_SUBSIDY_CONTENT_PREFIX} ${month}（${monthNumber} 月 ${day} 日正常学生账号 ${headcount} 人：${formula}）`;
+}
+
+// The month numbers a hand-filled text names (「2026-11」「2026年11月」「11 月」…). None named, or this month among them: it is this month's.
+export function platformSubsidyTextIsForMonth(content: string, month: string) {
+  const own = Number(month.slice(5, 7));
+  const named = new Set<number>();
+  for (const match of content.matchAll(/(?:19|20)\d{2}\s*[-/.年]\s*(\d{1,2})(?!\d)/g)) named.add(Number(match[1]));
+  for (const match of content.matchAll(/(?<![\d\-/.年])(\d{1,2})\s*月/g)) named.add(Number(match[1]));
+  const months = [...named].filter((value) => value >= 1 && value <= 12);
+  return months.length === 0 || months.includes(own);
+}
+
+export async function readPlatformUsageSubsidyClaim(month: string) {
+  const db = await database();
+  const row = await db.prepare('SELECT value FROM payroll_settings WHERE key = ?')
+    .bind(PLATFORM_SUBSIDY_CLAIM_PREFIX + requireMonth(month)).first<{ value: string }>();
+  return row ? JSON.parse(row.value) as Record<string, unknown> : null;
+}
+
+export async function generatePlatformUsageSubsidy(input: PlatformUsageSubsidyInput): Promise<PlatformUsageSubsidyResult> {
+  const month = requireMonth(input.month);
+  const range = monthDateRange(month)!;
+  const headcount = input.headcount;
+  if (!Number.isSafeInteger(headcount) || headcount < 0 || headcount > 1_000_000) throw new ApiError(400, '平台学生人数无效。');
+  const countedAt = new Date(input.countedAt);
+  if (Number.isNaN(countedAt.getTime())) throw new ApiError(400, '统计时间无效。');
+  const db = await database();
+  const claimKey = PLATFORM_SUBSIDY_CLAIM_PREFIX + month;
+  const existingClaim = await db.prepare('SELECT value FROM payroll_settings WHERE key = ?').bind(claimKey).first<{ value: string }>();
+  if (existingClaim) return claimedPlatformSubsidy(db, claimKey, month);
+  const recipient = await requireTargetUser(db, cleanStringStrict(input.recipientUserId, 120, '补贴收款账号'), true);
+  const amount = platformUsageSubsidyAmount(headcount);
+  // A hand-filled 平台使用补贴 dated in the month stands for that month unless its text names only other months
+  // (e.g. November's subsidy hand-filled with a December date, 「平台使用补贴 11 月」, does not block December).
+  const handFilled = await db.prepare(`SELECT id, json_extract(data_json, '$.workContent') AS content FROM payroll_salary_records
+    WHERE user_id = ? AND work_date >= ? AND work_date <= ? AND status <> 5
+      AND json_extract(data_json, '$.workContent') LIKE ?
+    ORDER BY created_at`).bind(recipient.id, range.start, range.end, `${PLATFORM_SUBSIDY_CONTENT_PREFIX}%`)
+    .all<{ id: string; content: string | null }>();
+  const manual = handFilled.results.find((row) => platformSubsidyTextIsForMonth(String(row.content ?? ''), month)) ?? null;
+  const runAt = new Date().toISOString();
+  const auditId = newId('audit');
+  const base = { month, headcount, amount, countedAt: countedAt.toISOString(), trigger: input.trigger, createdAt: runAt };
+
+  if (amount === 0 || manual) {
+    const status = manual ? 'manual-exists' : 'below-threshold';
+    const claimValue = JSON.stringify({ ...base, status, recordId: manual?.id ?? null });
+    const [claimResult] = await db.batch([
+      db.prepare(`INSERT INTO payroll_settings (key, value, updated_by, updated_at)
+        SELECT ?, ?, NULL, ? WHERE NOT EXISTS (SELECT 1 FROM payroll_settings WHERE key = ?)`)
+        .bind(claimKey, claimValue, runAt, claimKey),
+      db.prepare(`INSERT INTO payroll_audit_logs
+        (id, actor_user_id, action, target_type, target_id, detail_json, subject_user_id, business_month, created_at)
+        SELECT ?, NULL, 'salary.platform_subsidy_skipped', 'platform_subsidy', ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM payroll_settings WHERE key = ? AND value = ?)`)
+        .bind(auditId, month, JSON.stringify({ ...base, status, subjectUserId: recipient.id, businessMonth: month, recordId: manual?.id ?? null }),
+          recipient.id, month, runAt, claimKey, claimValue),
+    ]);
+    if (!claimResult.meta.changes) return claimedPlatformSubsidy(db, claimKey, month);
+    return { month, status, headcount, amount, recordId: manual?.id ?? null };
+  }
+
+  if (input.submit) requireSubmittableProfile(recipient);
+  const recordId = newId('salary');
+  const sanitized = await sanitizeSalaryRecord(db, recipient.id, {
+    ...createRecord(recipient.id),
+    id: recordId,
+    workDate: range.end,
+    checkUserId: input.checkUserId,
+    checkUser: '',
+    departmentKey: input.departmentKey,
+    currency: 'CNY',
+    applyType: 6,
+    rate: amount,
+    amount: 0,
+    restHours: 0,
+    travelFee: 0,
+    includeTravel: false,
+    includeSubsidies: false,
+    workContent: platformSubsidyContent(month, headcount, range.end),
+    memo: platformSubsidyMemo(month, headcount),
+  }, null);
+  const record = recalculateRecord({
+    ...sanitized,
+    status: input.submit ? 2 : 1,
+    createdByUserId: recipient.id,
+    createdByName: '系统自动',
+    submittedByUserId: '',
+    submittedByName: input.submit ? '系统自动' : '',
+    source: 'platform-subsidy',
+    batchId: `platform-subsidy-${month}`,
+    recurringRuleId: null,
+    createdAt: runAt,
+    updatedAt: runAt,
+  });
+  assertCalculatedSalaryRecord(record);
+  if (record.finalSalary !== amount || record.currency !== 'CNY') throw new ApiError(500, '平台使用补贴金额计算不一致。');
+  const claimValue = JSON.stringify({ ...base, status: 'generated', recordId });
+  const claimGuard = 'EXISTS (SELECT 1 FROM payroll_settings WHERE key = ? AND value = ?)';
+  // The claim is taken only while the recipient is active; everything else follows the claim.
+  const statements: D1PreparedStatement[] = [
+    db.prepare(`INSERT INTO payroll_settings (key, value, updated_by, updated_at)
+      SELECT ?, ?, NULL, ? WHERE NOT EXISTS (SELECT 1 FROM payroll_settings WHERE key = ?)
+        AND EXISTS (SELECT 1 FROM payroll_users owner WHERE owner.id = ? AND owner.status = 'active')`)
+      .bind(claimKey, claimValue, runAt, claimKey, record.userId),
+    db.prepare(`INSERT INTO payroll_salary_records
+      (id, user_id, status, work_date, final_salary, currency, data_json, created_at, updated_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${claimGuard}`)
+      .bind(record.id, record.userId, record.status, record.workDate, record.finalSalary, record.currency, JSON.stringify(record),
+        record.createdAt, record.updatedAt, claimKey, claimValue),
+    db.prepare(`INSERT INTO payroll_audit_logs
+      (id, actor_user_id, action, target_type, target_id, detail_json, subject_user_id, business_month, created_at)
+      SELECT ?, NULL, 'salary.rule_generate', 'salary_record', ?, ?, ?, ?, ?
+      WHERE ${claimGuard} AND EXISTS (SELECT 1 FROM payroll_salary_records WHERE id = ?)`)
+      .bind(auditId, record.id, JSON.stringify({ ...base, kind: 'platform-subsidy', subjectUserId: recipient.id, businessMonth: month,
+        submitted: input.submit, recordIds: [record.id] }), recipient.id, month, runAt, claimKey, claimValue, record.id),
+    ...recordLifecycleStatements(db, [record.id], auditId, input.submit),
+  ];
+  const [claimResult] = await db.batch(statements);
+  if (!claimResult.meta.changes) {
+    const claimed = await findPlatformSubsidyClaim(db, claimKey, month);
+    if (claimed) return claimed;
+    throw new ApiError(409, '补贴收款账号已停用，未生成平台使用补贴。');
+  }
+  return { month, status: 'generated', headcount, amount, recordId: record.id };
+}
+
+async function findPlatformSubsidyClaim(db: D1Database, claimKey: string, month: string): Promise<PlatformUsageSubsidyResult | null> {
+  const row = await db.prepare('SELECT value FROM payroll_settings WHERE key = ?').bind(claimKey).first<{ value: string }>();
+  if (!row) return null;
+  const claimed = JSON.parse(row.value) as { headcount?: number; amount?: number; recordId?: string | null };
+  return { month, status: 'already-claimed', headcount: claimed.headcount ?? 0, amount: claimed.amount ?? 0, recordId: claimed.recordId ?? null };
+}
+
+async function claimedPlatformSubsidy(db: D1Database, claimKey: string, month: string) {
+  const claimed = await findPlatformSubsidyClaim(db, claimKey, month);
+  if (!claimed) throw new ApiError(409, '平台使用补贴登记冲突，请重试。');
+  return claimed;
+}
+
+// ---- 课时预报 (John 2026-12-09「本机开始做」; rules in payroll-account-unify-proposal-20261209.md) ----
+export const LESSON_FORECAST_LOCKED_MESSAGE = '这条课时预报由系统按排课和规则算好，日期、时间和时薪不能自己改；觉得不对请在备注里写明再提交，由审核人退回或管理员修改。';
+export const LESSON_FORECAST_REMOVE_MESSAGE = '课时预报不能自己删除或作废；金额或时间不对可以直接改（审核人会看到系统自动算的金额），这回课不该算请在备注里写明，由审核人退回或管理员处理。';
+
+// John 2026-12-09: 老师可以改自动预报（金额、时间等），审核人看系统自动算的金额和改动. A record generated with the switch
+// off keeps its inputs locked for the teacher. Deleting or voiding stays with the reviewer and administrators either way:
+// the session is claimed once, so a deleted forecast would never come back and the reviewer would not see the lesson.
+function lessonForecastFieldsLockedForOwner(record: SalaryRecord | null | undefined) {
+  return record?.source === 'lesson-forecast' && record.forecastBasis?.teacherEditable !== true;
+}
+
+function lessonForecastRemovalLockedForOwner(record: SalaryRecord | null | undefined) {
+  return record?.source === 'lesson-forecast';
+}
+
+export async function lessonForecastTablesReady(db?: D1Database) {
+  const handle = db ?? await database();
+  const row = await handle.prepare(`SELECT COUNT(*) AS value FROM sqlite_master WHERE type = 'table'
+    AND name IN ('payroll_platform_teachers', 'payroll_lesson_forecast_claims')`).first<{ value: number }>();
+  return Number(row?.value) === 2;
+}
+
+async function requireLessonForecastTables(db: D1Database) {
+  if (!(await lessonForecastTablesReady(db))) throw new ApiError(503, '课时预报的数据表还没有建好（工资库迁移 0009 未执行）。');
+}
+
+type PlatformTeacherRow = {
+  user_id: string; platform_account_id: string; platform_display_name: string; department_key: string; check_user_id: string;
+  auto_forecast: number; created_at: string; updated_at: string;
+  email: string; profile_json: string; user_status: string; check_email: string | null; check_profile_json: string | null;
+  name_follows_platform: number;
+};
+
+export type PlatformTeacherMapping = {
+  userId: string; userName: string; userActive: boolean; platformAccountId: string; platformDisplayName: string;
+  departmentKey: string; departmentLabel: string; checkUserId: string; checkUserName: string; autoForecast: boolean; updatedAt: string;
+  // An account the platform login opened, whose platform name is a prefix of the payroll Chinese name (e.g. surname only):
+  // the payroll name is kept. Never set for an account that existed before the link (its name is not synced at all).
+  nameIncomplete: boolean; payrollName: string;
+};
+
+async function platformTeacherRows(db: D1Database) {
+  const result = await db.prepare(`SELECT m.*, u.email, u.profile_json, u.status AS user_status,
+      c.email AS check_email, c.profile_json AS check_profile_json,
+      EXISTS (${PLATFORM_CREATED_SQL.replace('?', 'm.user_id')}) AS name_follows_platform
+    FROM payroll_platform_teachers m JOIN payroll_users u ON u.id = m.user_id
+    LEFT JOIN payroll_users c ON c.id = m.check_user_id ORDER BY m.created_at, m.user_id`).all<PlatformTeacherRow>();
+  return result.results;
+}
+
+export async function listPlatformTeacherMappings(actor: SessionActor): Promise<PlatformTeacherMapping[]> {
+  requireRole(actor, ['admin']);
+  const db = await database();
+  await requireLessonForecastTables(db);
+  return (await platformTeacherRows(db)).map((row) => {
+    const profile = parseProfile(row.profile_json);
+    return {
+      userId: row.user_id,
+      userName: profileDisplayName(profile, row.email),
+      userActive: toStatus(row.user_status) === 'active',
+      platformAccountId: row.platform_account_id,
+      platformDisplayName: row.platform_display_name,
+      departmentKey: row.department_key,
+      departmentLabel: getDepartmentLabel(row.department_key),
+      checkUserId: row.check_user_id,
+      checkUserName: row.check_profile_json ? profileDisplayName(parseProfile(row.check_profile_json), row.check_email ?? '') : '',
+      autoForecast: Boolean(row.auto_forecast),
+      updatedAt: row.updated_at,
+      nameIncomplete: Boolean(row.name_follows_platform) && platformNameStatus(profile, row.platform_display_name) === 'incomplete',
+      payrollName: platformNameKey(`${profile.lastNameCn}${profile.firstNameCn}`),
+    };
+  });
+}
+
+type PlatformTeacherMappingInput = {
+  userId?: string; platformAccountId?: string; platformDisplayName?: string; departmentKey?: string; checkUserId?: string; autoForecast?: boolean;
+};
+
+// The checks every 对应表 row goes through, whether an administrator saves it or a platform login creates it together
+// with a new account (`newUserId`: that account is inserted in the same transaction, so it does not exist yet).
+async function validatedPlatformTeacherMapping(db: D1Database, input: PlatformTeacherMappingInput, newUserId?: string) {
+  const userId = cleanStringStrict(input.userId, 120, '工资账号');
+  if (!newUserId || userId !== newUserId) await requireTargetUser(db, userId, true);
+  const platformAccountId = cleanStringStrict(input.platformAccountId, 200, '平台老师账号');
+  if (!platformAccountId) throw new ApiError(400, '请选择平台老师账号。');
+  const platformDisplayName = cleanStringStrict(input.platformDisplayName ?? '', 120, '平台显示名');
+  const departmentKey = cleanStringStrict(input.departmentKey, 120, '默认部门');
+  const department = await db.prepare('SELECT id FROM payroll_departments WHERE id = ? AND active = 1').bind(departmentKey).first<{ id: string }>();
+  if (!department) throw new ApiError(400, '默认部门无效或已停用。');
+  const manager = await resolveWorkManager(db, input.checkUserId, '');
+  if (!manager) throw new ApiError(400, '默认工作负责人无效或已停用。');
+  if (input.autoForecast !== undefined && typeof input.autoForecast !== 'boolean') throw new ApiError(400, '自动出预报选项无效。');
+  const autoForecast = input.autoForecast !== false;
+  const other = await db.prepare('SELECT user_id FROM payroll_platform_teachers WHERE platform_account_id = ? AND user_id <> ?')
+    .bind(platformAccountId, userId).first<{ user_id: string }>();
+  if (other) throw new ApiError(409, '这个平台老师账号已经对应了另一位工资账号。');
+  return { userId, platformAccountId, platformDisplayName, departmentKey: department.id, checkUserId: manager.id, autoForecast };
+}
+
+export async function savePlatformTeacherMapping(actor: SessionActor, input: PlatformTeacherMappingInput) {
+  requireRole(actor, ['admin']);
+  const db = await database();
+  await requireLessonForecastTables(db);
+  const { userId, platformAccountId, platformDisplayName, departmentKey, checkUserId, autoForecast } = await validatedPlatformTeacherMapping(db, input);
+  const now = new Date().toISOString();
+  const auditId = newId('audit');
+  const [mutation] = await db.batch([
+    db.prepare(`INSERT INTO payroll_platform_teachers
+      (user_id, platform_account_id, platform_display_name, department_key, check_user_id, auto_forecast,
+       created_by_user_id, created_at, updated_by_user_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET platform_account_id = excluded.platform_account_id,
+        platform_display_name = excluded.platform_display_name, department_key = excluded.department_key,
+        check_user_id = excluded.check_user_id, auto_forecast = excluded.auto_forecast,
+        updated_by_user_id = excluded.updated_by_user_id, updated_at = excluded.updated_at`)
+      .bind(userId, platformAccountId, platformDisplayName, departmentKey, checkUserId, autoForecast ? 1 : 0, actor.userId, now, actor.userId, now),
+    auditStatement(db, actor.userId, 'admin.platform_teacher_save', 'platform_teacher', userId,
+      { subjectUserId: userId, platformAccountId, departmentKey, checkUserId, autoForecast }, now, auditId),
+  ]);
+  if (!mutation.meta.changes) throw new ApiError(409, '保存失败，请刷新后重试。');
+  return (await listPlatformTeacherMappings(actor)).find((item) => item.userId === userId)!;
+}
+
+export async function deletePlatformTeacherMapping(actor: SessionActor, userIdInput: string) {
+  requireRole(actor, ['admin']);
+  const db = await database();
+  await requireLessonForecastTables(db);
+  const userId = cleanStringStrict(userIdInput, 120, '工资账号');
+  const now = new Date().toISOString();
+  const [mutation] = await db.batch([
+    db.prepare('DELETE FROM payroll_platform_teachers WHERE user_id = ?').bind(userId),
+    auditStatement(db, actor.userId, 'admin.platform_teacher_delete', 'platform_teacher', userId, { subjectUserId: userId }, now),
+  ]);
+  if (!mutation.meta.changes) throw new ApiError(404, '没有这条对应。');
+  return { userId };
+}
+
+// Suggestions for the 对应表: a platform teacher whose email or display name matches a payroll account that has no
+// row yet. Only suggestions; an administrator confirms each one.
+export async function suggestPlatformTeacherMappings(actor: SessionActor, platformTeachers: Array<{ accountId: string; displayName: string; email: string }>) {
+  requireRole(actor, ['admin']);
+  const db = await database();
+  await requireLessonForecastTables(db);
+  const mapped = new Set((await platformTeacherRows(db)).flatMap((row) => [row.user_id, `platform:${row.platform_account_id}`]));
+  const users = await db.prepare(`SELECT id, email, profile_json FROM payroll_users WHERE status = 'active' ORDER BY created_at`)
+    .all<{ id: string; email: string; profile_json: string }>();
+  const squash = (value: string) => value.replace(/\s+/g, '').toLowerCase();
+  return users.results.filter((user) => !mapped.has(user.id)).map((user) => {
+    const profile = parseProfile(user.profile_json);
+    const name = squash(`${profile.lastNameCn ?? ''}${profile.firstNameCn ?? ''}`);
+    const candidates = platformTeachers.filter((teacher) => !mapped.has(`platform:${teacher.accountId}`)).flatMap((teacher): Array<{ accountId: string; displayName: string; by: 'email' | 'name' }> => {
+      if (teacher.email && squash(teacher.email) === squash(user.email)) return [{ accountId: teacher.accountId, displayName: teacher.displayName, by: 'email' }];
+      if (name && squash(teacher.displayName) === name) return [{ accountId: teacher.accountId, displayName: teacher.displayName, by: 'name' }];
+      return [];
+    });
+    return { userId: user.id, userName: profileDisplayName(profile, user.email), candidates };
+  });
+}
+
+// ---- 从旅人平台一键进入工资系统 (John 2026-12-09) ----
+// The platform redeems a one-time ticket for the platform account (platform-login.ts); this part decides which payroll
+// account that is. Mapped → that account (the 对应表 is the only link; never matched by name). Unmapped with an email no
+// payroll account uses → a new employee account plus its 对应表 row, in one transaction. Unmapped with an email a payroll
+// account already uses → nothing: an administrator confirms in the 对应表 that it is the same person. Payroll roles never
+// come from the platform: every account created here is an employee.
+
+// Stored instead of a password hash for accounts a platform login created: never 64 hex digits and never pbkdf2$, so
+// verifyCredential cannot accept any password for it until an administrator sets one (adminResetPassword).
+const PLATFORM_ONLY_PASSWORD = '!platform-login-only';
+
+export type PlatformIdentity = { accountId: string; displayName: string; email: string | null; role: 'teacher' | 'admin' };
+export type PlatformLoginDefaults = { departmentKey: string; checkUserId: string };
+export type PlatformLoginLanding = 'first-setting' | 'profile' | 'home';
+export type PlatformLoginResult =
+  | {
+    outcome: 'ok'; userId: string; created: boolean; name: 'synced' | 'kept' | Exclude<PlatformNameStatus, 'different'>;
+    landing: PlatformLoginLanding; session: { token: string; expiresAt: number };
+  }
+  | { outcome: 'disabled' | 'conflict' | 'no-email' | 'setup' | 'unavailable' };
+
+export const PLATFORM_LOGIN_CONFLICT_ACTION = 'auth.platform_login_conflict';
+
+export async function completePlatformLogin(identity: PlatformIdentity, defaults: PlatformLoginDefaults): Promise<PlatformLoginResult> {
+  const db = await database();
+  if (!(await lessonForecastTablesReady(db))) return { outcome: 'unavailable' };
+  // A second pass only when another click created or mapped the account between our read and our write.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const mapped = await db.prepare(`SELECT m.user_id, u.status FROM payroll_platform_teachers m JOIN payroll_users u ON u.id = m.user_id
+      WHERE m.platform_account_id = ?`).bind(identity.accountId).first<{ user_id: string; status: string }>();
+    if (mapped) {
+      if (toStatus(mapped.status) !== 'active') {
+        await writeAudit(db, null, 'auth.platform_login_refused', 'user', mapped.user_id, { platformAccountId: identity.accountId, reason: 'disabled' });
+        return { outcome: 'disabled' };
+      }
+      return signInPlatformUser(db, mapped.user_id, identity, false);
+    }
+    const created = await createPlatformUser(db, identity, defaults);
+    if (created.outcome === 'retry') continue;
+    if (created.outcome !== 'created') return created;
+    return signInPlatformUser(db, created.userId, identity, true);
+  }
+  throw new ApiError(409, '账号状态已发生变化，请重新从平台进入。');
+}
+
+async function createPlatformUser(db: D1Database, identity: PlatformIdentity, defaults: PlatformLoginDefaults): Promise<
+  { outcome: 'created'; userId: string } | { outcome: 'retry' } | { outcome: 'conflict' | 'no-email' | 'setup' }
+> {
+  const platformAccountId = identity.accountId;
+  const email = normalizeEmail(identity.email ?? '');
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    await writeAudit(db, null, 'auth.platform_login_refused', 'platform_account', platformAccountId, { platformAccountId, reason: 'no-email' });
+    return { outcome: 'no-email' };
+  }
+  const existing = await db.prepare('SELECT id FROM payroll_users WHERE lower(email) = ? ORDER BY created_at LIMIT 1').bind(email).first<{ id: string }>();
+  if (existing) {
+    await writeAudit(db, null, PLATFORM_LOGIN_CONFLICT_ACTION, 'platform_account', platformAccountId, { platformAccountId, subjectUserId: existing.id });
+    return { outcome: 'conflict' };
+  }
+  const userId = newId('user');
+  let mapping: Awaited<ReturnType<typeof validatedPlatformTeacherMapping>>;
+  try {
+    mapping = await validatedPlatformTeacherMapping(db, {
+      userId, platformAccountId, platformDisplayName: identity.displayName,
+      departmentKey: defaults.departmentKey, checkUserId: defaults.checkUserId, autoForecast: true,
+    }, userId);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) return { outcome: 'retry' };
+    if (error instanceof ApiError && error.status === 400) {
+      console.error(`[platform-login] new account refused: ${error.message}（检查 platform-login.json 的 defaultDepartmentKey / defaultCheckUserId）`);
+      await writeAudit(db, null, 'auth.platform_login_refused', 'platform_account', platformAccountId, { platformAccountId, reason: 'setup' });
+      return { outcome: 'setup' };
+    }
+    throw error;
+  }
+  const split = splitPlatformName(identity.displayName);
+  const profile: Profile = {
+    ...createEmptyProfile(),
+    lastNameCn: split?.lastNameCn ?? platformNameKey(identity.displayName).slice(0, PROFILE_TEXT_MAX_LENGTH),
+    firstNameCn: split?.firstNameCn ?? '',
+  };
+  const now = new Date().toISOString();
+  try {
+    // The account row carries every condition the 对应表 row needs, so inside this one transaction both are written or
+    // neither is; the audit row follows the account.
+    const [user, row] = await db.batch([
+      db.prepare(`INSERT INTO payroll_users (id, email, password_digest, profile_json, role, status, last_login_at,
+          failed_login_count, locked_until, work_manager, created_at, updated_at)
+        SELECT ?, ?, ?, ?, 'employee', 'active', NULL, 0, NULL, 0, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM payroll_users WHERE lower(email) = ?)
+          AND NOT EXISTS (SELECT 1 FROM payroll_platform_teachers WHERE platform_account_id = ?)
+          AND EXISTS (SELECT 1 FROM payroll_departments WHERE id = ? AND active = 1)
+          AND EXISTS (SELECT 1 FROM payroll_users WHERE id = ? AND work_manager = 1 AND status = 'active')`)
+        .bind(userId, email, PLATFORM_ONLY_PASSWORD, JSON.stringify(profile), now, now,
+          email, platformAccountId, mapping.departmentKey, mapping.checkUserId),
+      db.prepare(`INSERT INTO payroll_platform_teachers
+          (user_id, platform_account_id, platform_display_name, department_key, check_user_id, auto_forecast,
+           created_by_user_id, created_at, updated_by_user_id, updated_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM payroll_users WHERE id = ?)`)
+        .bind(userId, platformAccountId, mapping.platformDisplayName, mapping.departmentKey, mapping.checkUserId, mapping.autoForecast ? 1 : 0,
+          userId, now, userId, now, userId),
+      auditStatement(db, null, 'user.platform_auto_create', 'user', userId,
+        { subjectUserId: userId, platformAccountId, departmentKey: mapping.departmentKey, checkUserId: mapping.checkUserId }, now),
+    ]);
+    if (!user.meta.changes) return { outcome: 'retry' };
+    if (!row.meta.changes) throw new ApiError(500, '平台账号对应没有写入。');
+  } catch (error) {
+    if (String(error).toLowerCase().includes('unique')) return { outcome: 'retry' };
+    throw error;
+  }
+  return { outcome: 'created', userId };
+}
+
+async function signInPlatformUser(db: D1Database, userId: string, identity: PlatformIdentity, created: boolean): Promise<PlatformLoginResult> {
+  const followsPlatform = created || await accountOpenedByPlatform(db, userId);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const user = await getUserById(userId);
+    if (!user || toStatus(user.status) !== 'active') return { outcome: 'disabled' };
+    const profile = parseProfile(user.profile_json);
+    // 「名字直接同步」, only for an account the platform login opened (「新老师再做同步」, John 2026-12-10): the Chinese name
+    // follows the platform name; a teacher's own split is kept when the characters match, and a payroll name is never
+    // shortened to an incomplete platform name (kept and flagged instead). An account that existed before and was linked
+    // in the 对应表 keeps its name untouched (「不要改名」).
+    const { status: nameStatus, name: sync } = followsPlatform
+      ? platformNameSync(profile, identity.displayName)
+      : { status: 'kept' as const, name: null };
+    const profileJson = sync ? JSON.stringify({ ...parseJsonObject(user.profile_json), ...sync }) : user.profile_json;
+    const now = nextVersionTimestamp(user.updated_at);
+    const auditId = newId('audit');
+    const statements: D1PreparedStatement[] = [
+      db.prepare(`UPDATE payroll_users SET profile_json = ?, last_login_at = ?, updated_at = ?
+        WHERE id = ? AND status = 'active' AND profile_json = ? AND updated_at = ?`)
+        .bind(profileJson, now, now, userId, user.profile_json, user.updated_at),
+      db.prepare(`INSERT INTO payroll_audit_logs
+        (id, actor_user_id, action, target_type, target_id, detail_json, subject_user_id, business_month, created_at)
+        SELECT ?, ?, 'auth.platform_login', 'user', ?, ?, ?, NULL, ? WHERE changes() = 1`)
+        .bind(auditId, userId, userId, JSON.stringify({ platformAccountId: identity.accountId, created }), userId, now),
+      db.prepare(`UPDATE payroll_platform_teachers SET platform_display_name = ?, updated_by_user_id = ?, updated_at = ?
+        WHERE user_id = ? AND platform_account_id = ? AND platform_display_name <> ?
+          AND EXISTS (SELECT 1 FROM payroll_audit_logs WHERE id = ?)`)
+        .bind(identity.displayName, userId, now, userId, identity.accountId, identity.displayName, auditId),
+    ];
+    const nameAction = sync ? 'profile.platform_name_sync' : nameStatus === 'incomplete' ? 'profile.platform_name_incomplete' : null;
+    if (nameAction) {
+      statements.push(db.prepare(`INSERT INTO payroll_audit_logs
+        (id, actor_user_id, action, target_type, target_id, detail_json, subject_user_id, business_month, created_at)
+        SELECT ?, NULL, ?, 'user', ?, ?, ?, NULL, ?
+        WHERE EXISTS (SELECT 1 FROM payroll_audit_logs WHERE id = ?)`)
+        .bind(newId('audit'), nameAction, userId, JSON.stringify({ subjectUserId: userId, platformAccountId: identity.accountId }), userId, now, auditId));
+    }
+    const [update] = await db.batch(statements);
+    if (!update.meta.changes) continue;
+    const session = await issueSession(userId);
+    const after = sync ? { ...profile, ...sync } : profile;
+    const landing: PlatformLoginLanding = !profileBasicsAreReady(after) ? 'first-setting' : profileMissingRequirements(after).length ? 'profile' : 'home';
+    const name = sync ? 'synced' as const : nameStatus === 'different' ? 'unsplittable' as const : nameStatus;
+    return { outcome: 'ok', userId, created, name, landing, session };
+  }
+  throw new ApiError(409, '账号状态已发生变化，请重新从平台进入。');
+}
+
+// An account the platform login opened itself (its user.platform_auto_create audit row is written in the same batch as
+// the account). Only such an account follows the platform name (John 2026-12-10「新老师再做同步」).
+const PLATFORM_CREATED_SQL = `SELECT 1 FROM payroll_audit_logs
+  WHERE action = 'user.platform_auto_create' AND target_type = 'user' AND target_id = ?`;
+async function accountOpenedByPlatform(db: D1Database, userId: string) {
+  return Boolean(await db.prepare(`${PLATFORM_CREATED_SQL} LIMIT 1`).bind(userId).first());
+}
+
+// The platform name whose characters the account's Chinese name must keep: the 对应表 name of an account the platform
+// login opened; null for every other account, linked or not (its name is its own, John 2026-12-10).
+async function platformNameFollowed(db: D1Database, userId: string) {
+  const link = await platformLinkForUser(db, userId);
+  if (!link || !(await accountOpenedByPlatform(db, userId))) return null;
+  return link.platform_display_name;
+}
+
+// The platform name an account is linked to (the 对应表), or null when it has no row (or the table is not installed).
+async function platformLinkForUser(db: D1Database, userId: string) {
+  if (!(await lessonForecastTablesReady(db))) return null;
+  return db.prepare('SELECT platform_account_id, platform_display_name FROM payroll_platform_teachers WHERE user_id = ?')
+    .bind(userId).first<{ platform_account_id: string; platform_display_name: string }>();
+}
+
+export type PlatformLoginConflict = {
+  platformAccountId: string; userId: string; userName: string; userEmail: string; userActive: boolean;
+  userMappedElsewhere: boolean; attempts: number; lastAt: string;
+};
+
+// 「从平台进来、等你确认的」: platform logins of the last 30 days stopped because the email belongs to a payroll account,
+// whose platform account still has no 对应表 row.
+export async function listPlatformLoginConflicts(actor: SessionActor, now = new Date()): Promise<PlatformLoginConflict[]> {
+  requireRole(actor, ['admin']);
+  const db = await database();
+  await requireLessonForecastTables(db);
+  const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const result = await db.prepare(`SELECT l.target_id AS platform_account_id, l.subject_user_id AS user_id, COUNT(*) AS attempts,
+      MAX(l.created_at) AS last_at, u.email, u.profile_json, u.status,
+      EXISTS (SELECT 1 FROM payroll_platform_teachers own WHERE own.user_id = l.subject_user_id) AS user_mapped
+    FROM payroll_audit_logs l JOIN payroll_users u ON u.id = l.subject_user_id
+    WHERE l.action = ? AND l.target_type = 'platform_account' AND l.created_at >= ?
+      AND NOT EXISTS (SELECT 1 FROM payroll_platform_teachers m WHERE m.platform_account_id = l.target_id)
+    GROUP BY l.target_id, l.subject_user_id ORDER BY last_at DESC LIMIT 50`)
+    .bind(PLATFORM_LOGIN_CONFLICT_ACTION, since)
+    .all<{ platform_account_id: string; user_id: string; attempts: number; last_at: string; email: string; profile_json: string; status: string; user_mapped: number }>();
+  return result.results.map((row) => ({
+    platformAccountId: row.platform_account_id,
+    userId: row.user_id,
+    userName: profileDisplayName(parseProfile(row.profile_json), row.email),
+    userEmail: row.email,
+    userActive: toStatus(row.status) === 'active',
+    userMappedElsewhere: Boolean(row.user_mapped),
+    attempts: Number(row.attempts),
+    lastAt: row.last_at,
+  }));
+}
+
+export type LessonForecastRunResult = {
+  month: string; generated: number; submitted: number; manualExists: number; alreadyClaimed: number; unmapped: number;
+  unmappedTeachers: string[]; skipped: Record<string, number>; recordIds: string[];
+};
+
+const LESSON_FORECAST_RUN_KEY = 'lesson_forecast_last_run';
+
+// The last run's counts (no names, no amounts per person), for the administrator's 对应表 page.
+export async function recordLessonForecastRun(summary: {
+  ranAt: string; trigger: 'scheduled' | 'manual'; options: LessonForecastOptions;
+  months: Array<LessonForecastRunResult & { rejected: number; sessions: number }>;
+}) {
+  const db = await database();
+  const value = JSON.stringify({ ...summary, months: summary.months.map(({ recordIds, ...rest }) => ({ ...rest, records: recordIds.length })) });
+  await db.prepare(`INSERT INTO payroll_settings (key, value, updated_by, updated_at) VALUES (?, ?, NULL, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .bind(LESSON_FORECAST_RUN_KEY, value, summary.ranAt).run();
+}
+
+export type LessonForecastStatus = {
+  installed: boolean;
+  lastRun: null | {
+    ranAt: string; trigger: string; options: LessonForecastOptions;
+    months: Array<Omit<LessonForecastRunResult, 'recordIds'> & { rejected: number; sessions: number; records: number }>;
+  };
+};
+
+export async function readLessonForecastStatus(actor: SessionActor): Promise<LessonForecastStatus> {
+  requireRole(actor, ['admin']);
+  const db = await database();
+  const installed = await lessonForecastTablesReady(db);
+  const row = await db.prepare('SELECT value FROM payroll_settings WHERE key = ?').bind(LESSON_FORECAST_RUN_KEY).first<{ value: string }>();
+  let lastRun: LessonForecastStatus['lastRun'] = null;
+  try { lastRun = row ? JSON.parse(row.value) : null; } catch { lastRun = null; }
+  return { installed, lastRun };
+}
+
+// One run over one month's platform sessions: every session with a recording, a mapped teacher and a priced category
+// becomes one hourly record (draft, or submitted when the option says so and the profile allows it), exactly once.
+export async function generateLessonForecasts(input: {
+  month: string; sessions: PlatformLessonSession[]; options: LessonForecastOptions; now?: Date; trigger: 'scheduled' | 'manual';
+}): Promise<LessonForecastRunResult> {
+  const month = requireMonth(input.month);
+  const db = await database();
+  await requireLessonForecastTables(db);
+  const now = input.now ?? new Date();
+  const runAt = now.toISOString();
+  const result: LessonForecastRunResult = { month, generated: 0, submitted: 0, manualExists: 0, alreadyClaimed: 0, unmapped: 0, unmappedTeachers: [], skipped: {}, recordIds: [] };
+  const skip = (reason: string) => { result.skipped[reason] = (result.skipped[reason] ?? 0) + 1; };
+  const byAccount = new Map((await platformTeacherRows(db)).filter((row) => row.auto_forecast).map((row) => [row.platform_account_id, row]));
+  const claimed = new Set((await db.prepare('SELECT session_id FROM payroll_lesson_forecast_claims WHERE month = ?').bind(month)
+    .all<{ session_id: string }>()).results.map((row) => row.session_id));
+  const [year, monthNumber] = month.split('-').map(Number);
+  const regularEnd = `${monthNumber === 12 ? `${year + 1}-01` : `${year}-${String(monthNumber + 1).padStart(2, '0')}`}-03`;
+  const late = dateInJapan(now) > regularEnd;
+
+  for (const session of input.sessions) {
+    const start = japanParts(session.startsAt);
+    if (!start || start.date.slice(0, 7) !== month) { skip('other-month'); continue; }
+    if (claimed.has(session.sessionId)) { result.alreadyClaimed += 1; continue; }
+    const mapping = byAccount.get(session.teacherAccountId);
+    if (!mapping || toStatus(mapping.user_status) !== 'active') {
+      result.unmapped += 1;
+      if (session.teacherAccountId && !result.unmappedTeachers.includes(session.teacherAccountId)) result.unmappedTeachers.push(session.teacherAccountId);
+      continue;
+    }
+    const readyDay = session.recordingReadyAt ? japanParts(session.recordingReadyAt)?.date : null;
+    const lateNote = late ? `补报：录播 ${readyDay ?? '—'} 才处理好，按上课月份 ${month} 补报。` : '';
+    const built = buildLessonForecastBasis(session, input.options, { generatedAt: runAt, lateNote });
+    if ('skip' in built) { skip(built.skip); continue; }
+    const basis = built.basis;
+    const detail = { trigger: input.trigger, summary: lessonForecastSummary(basis), amount: basis.amount, workDate: basis.workDate };
+
+    const manual = await db.prepare(`SELECT id FROM payroll_salary_records WHERE user_id = ? AND work_date = ? AND status <> 5
+        AND json_extract(data_json, '$.applyType') = 1 AND COALESCE(json_extract(data_json, '$.source'), 'self') <> 'lesson-forecast'
+      ORDER BY created_at LIMIT 1`).bind(mapping.user_id, basis.workDate).first<{ id: string }>();
+    if (manual) {
+      const [claim] = await db.batch([db.prepare(`INSERT INTO payroll_lesson_forecast_claims
+        (session_id, month, user_id, status, record_id, detail_json, created_at)
+        SELECT ?, ?, ?, 'manual-exists', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM payroll_lesson_forecast_claims WHERE session_id = ?)`)
+        .bind(session.sessionId, month, mapping.user_id, manual.id, JSON.stringify(detail), runAt, session.sessionId)]);
+      if (claim.meta.changes) result.manualExists += 1; else result.alreadyClaimed += 1;
+      claimed.add(session.sessionId);
+      continue;
+    }
+
+    const submit = input.options.submit && !profileSubmissionError(parseProfile(mapping.profile_json));
+    const recordId = newId('salary');
+    const sanitized = await sanitizeSalaryRecord(db, mapping.user_id, {
+      ...createRecord(mapping.user_id),
+      id: recordId,
+      workDate: basis.workDate,
+      checkUserId: mapping.check_user_id,
+      checkUser: '',
+      departmentKey: mapping.department_key,
+      currency: 'JPY',
+      applyType: 1,
+      rate: basis.rate,
+      startTime: basis.startTime,
+      endTime: basis.endTime,
+      amount: 0,
+      restHours: 0,
+      travelFee: 0,
+      workContent: lessonWorkContent(basis),
+      memo: lessonForecastMemo(basis),
+    }, null);
+    const record = recalculateRecord({
+      ...sanitized,
+      status: submit ? 2 : 1,
+      createdByUserId: mapping.user_id,
+      createdByName: '系统自动',
+      submittedByUserId: '',
+      submittedByName: submit ? '系统自动' : '',
+      source: 'lesson-forecast',
+      batchId: `lesson-forecast-${month}`,
+      recurringRuleId: null,
+      forecastBasis: basis,
+      createdAt: runAt,
+      updatedAt: runAt,
+    });
+    assertCalculatedSalaryRecord(record);
+    if (record.finalSalary !== basis.amount || record.currency !== 'JPY') throw new ApiError(500, '课时预报金额计算不一致。');
+    const auditId = newId('audit');
+    const guard = 'EXISTS (SELECT 1 FROM payroll_lesson_forecast_claims WHERE session_id = ? AND record_id = ?)';
+    const [claim] = await db.batch([
+      db.prepare(`INSERT INTO payroll_lesson_forecast_claims (session_id, month, user_id, status, record_id, detail_json, created_at)
+        SELECT ?, ?, ?, 'generated', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM payroll_lesson_forecast_claims WHERE session_id = ?)
+          AND EXISTS (SELECT 1 FROM payroll_users owner WHERE owner.id = ? AND owner.status = 'active')`)
+        .bind(session.sessionId, month, mapping.user_id, record.id, JSON.stringify(detail), runAt, session.sessionId, mapping.user_id),
+      db.prepare(`INSERT INTO payroll_salary_records (id, user_id, status, work_date, final_salary, currency, data_json, created_at, updated_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard}`)
+        .bind(record.id, record.userId, record.status, record.workDate, record.finalSalary, record.currency, JSON.stringify(record),
+          record.createdAt, record.updatedAt, session.sessionId, record.id),
+      db.prepare(`INSERT INTO payroll_audit_logs
+        (id, actor_user_id, action, target_type, target_id, detail_json, subject_user_id, business_month, created_at)
+        SELECT ?, NULL, 'salary.rule_generate', 'salary_record', ?, ?, ?, ?, ?
+        WHERE ${guard} AND EXISTS (SELECT 1 FROM payroll_salary_records WHERE id = ?)`)
+        .bind(auditId, record.id, JSON.stringify({ ...detail, kind: 'lesson-forecast', sessionId: session.sessionId, subjectUserId: mapping.user_id,
+          businessMonth: month, submitted: submit, recordIds: [record.id] }), mapping.user_id, month, runAt, session.sessionId, record.id, record.id),
+      ...recordLifecycleStatements(db, [record.id], auditId, submit),
+    ]);
+    claimed.add(session.sessionId);
+    if (!claim.meta.changes) { result.alreadyClaimed += 1; continue; }
+    result.generated += 1;
+    if (submit) result.submitted += 1;
+    result.recordIds.push(record.id);
+  }
+  return result;
+}
+
 export async function runDueRecurringPayrollRules(
   requestedMonth?: string,
   trigger: 'scheduled' | 'manual' = 'scheduled',
@@ -1491,6 +2251,7 @@ export async function reopenSalaryRecord(actor: SessionActor, id: string, expect
   if (!row) throw new ApiError(404, '申报不存在。');
   const record = recordFromRow(row);
   requirePayrollTarget(actor, record.userId);
+  if (actor.role !== 'admin' && platformSubsidyLockedForOwner(record)) throw new ApiError(403, PLATFORM_SUBSIDY_LOCKED_MESSAGE);
   if (![2,4].includes(record.status) || !expectedUpdatedAt || record.updatedAt !== expectedUpdatedAt) throw new ApiError(409, '只能撤回待审或修改已驳回记录，请刷新。');
   const now = nextVersionTimestamp(record.updatedAt);
   const auditId = newId('audit');
@@ -2029,12 +2790,12 @@ export async function deleteFile(request: Request, key: string) {
 export function sessionCookie(request: Request, token: string, expiresAt: number) {
   const secure = secureCookieAttribute(request);
   const maxAge = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}; Expires=${new Date(expiresAt).toUTCString()}${secure}`;
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/payroll; HttpOnly; SameSite=Strict; Max-Age=${maxAge}; Expires=${new Date(expiresAt).toUTCString()}${secure}`;
 }
 
 export function clearSessionCookie(request: Request) {
   const secure = secureCookieAttribute(request);
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure}`;
+  return `${SESSION_COOKIE}=; Path=/payroll; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure}`;
 }
 
 function secureCookieAttribute(request: Request) {
@@ -2042,24 +2803,43 @@ function secureCookieAttribute(request: Request) {
   const localDevelopment = url.hostname === 'localhost'
     || url.hostname === '127.0.0.1'
     || url.hostname === '[::1]';
-  return url.protocol === 'https:' || !localDevelopment ? '; Secure' : '';
+  const forwardedProtocol = request.headers.get('x-forwarded-proto')?.split(',', 1)[0]?.trim();
+  return forwardedProtocol === 'https' || url.protocol === 'https:' || !localDevelopment ? '; Secure' : '';
 }
 
-export function requireSameOriginMutation(request: Request) {
+// alsoOrigins: the platform's origin when 一键进入 is on with platformOrigin (platform-login.json) — the payroll is also
+// served at <platform>/payroll, and a teacher who came in from the platform keeps working there.
+export function requireSameOriginMutation(request: Request, alsoOrigins: readonly string[] = platformSiteOrigins()) {
   if (!mutationRequestIsSameOrigin(
     request.method,
     request.headers.get('origin'),
-    new URL(request.url).origin,
+    [new URL(process.env.PAYROLL_PUBLIC_ORIGIN?.trim() || request.url).origin, ...alsoOrigins],
     request.headers.get('sec-fetch-site'),
   )) {
     throw new ApiError(403, '请求来源无效。');
   }
 }
 
-export function json(data: unknown, init?: ResponseInit) {
-  const headers = new Headers(init?.headers);
+function securityHeaders(init?: HeadersInit) {
+  const headers = new Headers(init);
   if (!headers.has('cache-control')) headers.set('cache-control', 'no-store');
-  return Response.json(data, { ...init, headers });
+  if (!headers.has('content-security-policy')) headers.set('content-security-policy', "default-src 'self'; frame-ancestors 'none'");
+  if (!headers.has('x-frame-options')) headers.set('x-frame-options', 'DENY');
+  if (!headers.has('x-content-type-options')) headers.set('x-content-type-options', 'nosniff');
+  if (!headers.has('referrer-policy')) headers.set('referrer-policy', 'same-origin');
+  return headers;
+}
+
+export function json(data: unknown, init?: ResponseInit) {
+  return Response.json(data, { ...init, headers: securityHeaders(init?.headers) });
+}
+
+// A 303 "see other" (a form POST continues as a GET) to a path on this site, with the same headers as json().
+export function redirectResponse(location: string, init?: { headers?: HeadersInit }) {
+  if (!location.startsWith('/') || location.startsWith('//')) throw new Error('redirectResponse: only paths on this site');
+  const headers = securityHeaders(init?.headers);
+  headers.set('location', location);
+  return new Response(null, { status: 303, headers });
 }
 
 export function errorResponse(error: unknown) {
@@ -2257,6 +3037,8 @@ async function sanitizeSalaryRecord(
     source: existing?.source ?? 'self',
     batchId: existing?.batchId ?? null,
     recurringRuleId: existing?.recurringRuleId ?? null,
+    // Server-side only: the working stored when a lesson forecast was generated never comes from the client.
+    ...(existing?.forecastBasis ? { forecastBasis: existing.forecastBasis } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   });
@@ -2324,7 +3106,7 @@ function parseRecord(value: string, rowCurrency?: string) {
       createdByName: typeof parsed.createdByName === 'string' ? parsed.createdByName : '',
       submittedByUserId: typeof parsed.submittedByUserId === 'string' ? parsed.submittedByUserId : '',
       submittedByName: typeof parsed.submittedByName === 'string' ? parsed.submittedByName : '',
-      source: ['self', 'proxy-single', 'proxy-batch', 'recurring', 'gray-seed'].includes(String(parsed.source))
+      source: ['self', 'proxy-single', 'proxy-batch', 'recurring', 'gray-seed', 'platform-subsidy', 'lesson-forecast'].includes(String(parsed.source))
         ? parsed.source
         : 'self',
       batchId: typeof parsed.batchId === 'string' ? parsed.batchId : null,

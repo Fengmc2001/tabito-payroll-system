@@ -33,8 +33,10 @@ import {
   recalculateRecord,
   resolveWorkManager,
   SalaryApplyType,
+  systemDeclaredRecords,
 } from '../lib/payroll';
 import { CurrencyAmountsView, Money } from './payroll-ui';
+import { LessonForecastEditNote, LessonForecastTag } from './LessonForecastPanel';
 
 export const TIME_OPTIONS = Array.from({ length: 289 }, (_, index) => {
   const hours = Math.floor(index / 12);
@@ -95,6 +97,7 @@ export function SalaryWorkspace({
   const approved = currentRecords.filter((record) => record.status === 3);
   const rejected = currentRecords.filter((record) => record.status === 4);
   const summary = useMemo(() => summarize(currentRecords), [currentRecords]);
+  const systemRecords = systemDeclaredRecords(records);
 
   const openNewRecord = () => {
     const record = createRecord(userId);
@@ -202,15 +205,28 @@ export function SalaryWorkspace({
 
       <StatusMessage message={notice} tone={noticeTone} eventId={noticeRevision} />
 
+      {systemRecords.length > 0 && (
+        <section className="salary-record-section salary-record-section--system" aria-labelledby="salary-system-records-title">
+          <div className="salary-record-section__heading">
+            <div><h2 id="salary-system-records-title">系统自动申报 · 只读</h2><CurrencyAmountsView amounts={sumAmounts(systemRecords)} /></div>
+            <span>{systemRecords.length} 条</span>
+          </div>
+          <p className="salary-system-records__note">
+            平台使用补贴由系统每月 1 日自动生成并提交审核。这里列出全部月份，不受上面「申报月份」影响；不能修改、撤回或删除，点「详情」看怎么算的和审核进度。
+          </p>
+          <SalaryTable records={systemRecords} readOnly />
+        </section>
+      )}
+
       <section className="salary-draft-section">
         <div className="salary-record-section__heading"><div><h2>未提交记录</h2></div><span>{drafts.length} 条</span></div>
-        <SalaryTable records={drafts} onEdit={setEditing} onCopy={copy} onDelete={remove} emptyMessage="本月没有未提交记录。" />
+        <SalaryTable records={drafts} onEdit={setEditing} onCopy={copy} onDelete={remove} lockSystemRecords emptyMessage="本月没有未提交记录。" />
       </section>
 
       <div className="salary-status-sections">
-        <SalaryStatusSection tone="pending" title="待审核" records={pending} onCopy={copy} onReopen={reopen} />
-        <SalaryStatusSection tone="rejected" title="已驳回" records={rejected} onCopy={copy} onReopen={reopen} />
-        <SalaryStatusSection tone="approved" title="已通过" records={approved} onCopy={copy} />
+        <SalaryStatusSection tone="pending" title="待审核" records={pending} onCopy={copy} onReopen={reopen} lockSystemRecords />
+        <SalaryStatusSection tone="rejected" title="已驳回" records={rejected} onCopy={copy} onReopen={reopen} lockSystemRecords />
+        <SalaryStatusSection tone="approved" title="已通过" records={approved} onCopy={copy} lockSystemRecords />
       </div>
 
       {editing && (
@@ -313,6 +329,7 @@ export function SalaryTable({
   onDelete,
   onReopen,
   readOnly = false,
+  lockSystemRecords = false,
   emptyMessage = '尚未创建工资记录。',
 }: {
   records: SalaryRecord[];
@@ -321,6 +338,8 @@ export function SalaryTable({
   onDelete?: (id: string) => void;
   onReopen?: (record: SalaryRecord) => void;
   readOnly?: boolean;
+  /** The owner's own list: records the system declared (平台使用补贴) show no edit, withdraw, copy or remove. */
+  lockSystemRecords?: boolean;
   emptyMessage?: string;
 }) {
   if (records.length === 0) {
@@ -352,18 +371,18 @@ export function SalaryTable({
                 <td data-label="负责人">{record.checkUser || '-'}</td>
                 <td data-label="部门">{getDepartmentLabel(record.departmentKey, record.departmentLabel)}</td>
                 <td data-label="计费方式">{getApplyTypeLabel(record.applyType)}</td>
-                <td data-label="工作收入"><Money amount={record.finalSalary} currency={record.currency} /></td>
+                <td data-label="工作收入"><Money amount={record.finalSalary} currency={record.currency} /><LessonForecastTag record={record} hint="点详情看怎么算的" /></td>
                 <td data-label="状态">
                   <span className={`status-badge status-badge--${status.tone}`}>{status.label}</span>
                   {record.auditMemo && <small className="salary-audit-note">{record.auditMemo}</small>}
                 </td>
                 <td data-label="详情"><RecordDetailsButton record={record} /></td>{hasActions && <td data-label="操作">
-                  <div className="row-actions">
+                  {lockSystemRecords && record.source === 'platform-subsidy' ? <small className="salary-audit-note">系统自动申报，无需操作</small> : <div className="row-actions">
                     {record.status === 1 && onEdit && <button type="button" onClick={() => onEdit(record)}>编辑</button>}
                     {onReopen && [2,4].includes(record.status) && <button type="button" onClick={() => onReopen(record)}>{record.status === 2 ? '撤回修改' : '修改重提'}</button>}
                     {onCopy && <button type="button" onClick={() => onCopy(record)}>复制</button>}
-                    {record.status === 1 && onDelete && <button type="button" className="danger-text" onClick={() => { if (window.confirm('移除这条记录？从未提交的草稿将删除，有提交历史的记录会保留为已作废。')) onDelete(record.id); }}>移除</button>}
-                  </div>
+                    {record.status === 1 && onDelete && record.source !== 'lesson-forecast' && <button type="button" className="danger-text" onClick={() => { if (window.confirm('移除这条记录？从未提交的草稿将删除，有提交历史的记录会保留为已作废。')) onDelete(record.id); }}>移除</button>}
+                  </div>}
                 </td>}
               </tr>
             );
@@ -380,12 +399,14 @@ export function SalaryStatusSection({
   records,
   onCopy,
   onReopen,
+  lockSystemRecords = false,
 }: {
   tone: 'pending' | 'approved' | 'rejected';
   title: string;
   records: SalaryRecord[];
   onCopy: (record: SalaryRecord) => void;
   onReopen?: (record: SalaryRecord) => void;
+  lockSystemRecords?: boolean;
 }) {
   return (
     <section className={`salary-record-section salary-record-section--${tone}`}>
@@ -397,6 +418,7 @@ export function SalaryStatusSection({
         records={records}
         onCopy={onCopy}
         onReopen={onReopen}
+        lockSystemRecords={lockSystemRecords}
         emptyMessage={`本月没有${title.replace(' · ', '')}记录。`}
       />
     </section>
@@ -516,6 +538,7 @@ export function SalaryRecordDialog({
         <form onSubmit={submit} onInvalidCapture={reportInvalid}>
           <fieldset className="form-operation-fields" disabled={locked}>
           <div className="record-modal__body">
+            <LessonForecastEditNote record={draft} />
             <FormSection title="工作信息">
               <div className="form-grid form-grid--two">
                 <Field label="日期" required>

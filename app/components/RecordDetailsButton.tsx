@@ -6,6 +6,8 @@ import { apiRequest } from '../lib/api-client';
 import { appPath } from '../lib/app-path';
 import { Money } from './payroll-ui';
 import { useModalFocus } from './interaction-guards';
+import { PlatformSubsidyCalculation } from './PlatformSubsidyPanel';
+import { LessonForecastCalculation } from './LessonForecastPanel';
 
 export function RecordDetailsButton({record, label = '详情与审批记录'}: {record: SalaryRecord; label?: string}) {
   const [open, setOpen] = useState(false);
@@ -34,6 +36,8 @@ function RecordDetails({id, onClose}: {id: string; onClose: () => void}) {
 }
 export function RecordHistoryContent({result}: {result:{record:SalaryRecord;history:RecordHistoryItem[]}}) {
   return <><RecordContent record={result.record} />
+      <PlatformSubsidyCalculation record={result.record} />
+      <LessonForecastCalculation record={result.record} />
       <h3>提交与审批记录</h3>
       <div className="record-history-list">{result.history.length ? result.history.map((h) => <article className="record-history-entry" key={h.id}>
         <strong>{historyAction(h.action)} · {h.actorName}</strong><p>{formatJapanDateTime(h.createdAt)}</p>
@@ -76,6 +80,8 @@ function RecordContent({record:r}: {record: SalaryRecord}) {
 }
 function historyAction(action: string) {
   if (action === 'salary.void') return '作废申报';
+  if (action === 'salary.platform_subsidy_restate') return '按新规则改金额';
+  if (action === 'salary.platform_subsidy_restate_undo') return '撤回改动，恢复原金额';
   const names: Record<string,string> = {'salary.create':'创建草稿','salary.update':'修改草稿','salary.submit':'提交审核','salary.approve':'审核通过','salary.reject':'驳回','salary.reopen':'撤回或退回修改','salary.reassign':'转交审核','salary.proxy_submit':'代报提交','salary.proxy_create':'创建代报','salary.proxy_update':'修改代报','salary.proxy_batch_submit':'批量提交','salary.proxy_batch_create':'批量创建','salary.rule_generate':'定期生成'};
   return names[action] || '申报变更';
 }

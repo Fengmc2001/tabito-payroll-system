@@ -6,6 +6,7 @@ import {employeeName, reviewPage} from '../lib/review-table';
 import {apiRequest} from '../lib/api-client';
 import {Money} from './payroll-ui';
 import {RecordHistoryContent} from './RecordDetailsButton';
+import {LessonForecastAmountNote, LessonForecastTag} from './LessonForecastPanel';
 import {ReviewAssignment} from './ReviewAssignment';
 import {VoidSalaryButton} from './VoidSalaryButton';
 
@@ -47,10 +48,10 @@ export function ReviewTable({items,administrator,locked,busyId,onApprove,onRejec
           return <Fragment key={r.id}>
             <tr className={`review-table-row review-table-row--${status.tone}`} data-record-id={r.id}>
               <th scope="row"><span className="review-cell-truncate" title={name}>{name}</span></th>
-              <td className="review-table-amount"><Money amount={r.finalSalary} currency={r.currency}/></td>
+              <td className="review-table-amount"><Money amount={r.finalSalary} currency={r.currency}/><LessonForecastAmountNote record={r}/></td>
               <td><span className={`status-badge status-badge--${status.tone}`}>{status.label}</span></td>
               <td><time dateTime={r.workDate}>{r.workDate}</time></td>
-              <td><span className="review-cell-truncate" title={r.workContent}>{r.workContent || '—'}</span></td>
+              <td><span className="review-cell-truncate" title={r.workContent}>{r.workContent || '—'}</span>{r.source==='platform-subsidy' && <small className="review-system-tag">系统自动生成 · 展开详情看算法</small>}<LessonForecastTag record={r} amountShownElsewhere/></td>
               <td><span className="review-cell-truncate">{getDepartmentLabel(r.departmentKey,r.departmentLabel)}</span></td>
               <td><span className="review-cell-truncate">{r.checkUser || '—'}</span></td>
               <td><span className="review-cell-summary" title={r.reviewerName || '未指定审核员，由管理员处理'}>{r.reviewerName || '未指定审核员，由管理员处理'}{r.reviewerUserId && r.reviewerAvailable===false && <small>权限失效，由管理员处理</small>}</span></td>

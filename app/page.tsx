@@ -23,12 +23,14 @@ import { AuditWorkspace } from './components/AuditWorkspace';
 import { EmployeeWorkspace } from './components/EmployeeWorkspace';
 import { ProfileEditor } from './components/ProfileEditor';
 import { PayrollWorkspace } from './components/PayrollWorkspace';
+import { PlatformSubsidyPanel } from './components/PlatformSubsidyPanel';
 import { ReviewWorkspace } from './components/ReviewWorkspace';
 import { SalaryHistory } from './components/SalaryWorkspace';
 import { TransferSheetWorkspace } from './components/TransferSheetWorkspace';
 import { Field, NavigationPromptHost, StatusMessage, invalidFormControlMessage } from './components/form-controls';
 import { confirmPageLeave, useFeedback } from './components/interaction-guards';
 import { ApiClientError, apiRequest } from './lib/api-client';
+import { platformLoginMessage } from './lib/platform-login';
 import {
   APP_TITLE,
   accountFeatures,
@@ -85,6 +87,12 @@ export default function HomePage() {
     const restoreRoute = () => setRoute(readRoute());
     restoreRoute();
     window.addEventListener('hashchange', restoreRoute);
+    // 从旅人平台一键进入 that did not go through comes back as ?platform=<code>: say why once, then drop the code.
+    const platformOutcome = platformLoginMessage(new URLSearchParams(window.location.search).get('platform'));
+    if (new URLSearchParams(window.location.search).has('platform')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+    }
+    if (platformOutcome) queueMicrotask(() => setSystemMessage(platformOutcome));
     void apiRequest<{ account: StoredAccount }>('/api/users')
       .then(({ account }) => {
         if (!cancelled) setActiveAccount(account);
@@ -316,9 +324,9 @@ export default function HomePage() {
   }
 
   const content = route === '/profile/first-setting' ? (
-    <ProfileEditor profile={activeAccount.profile} profileVersion={activeAccount.profileVersion ?? ''} firstTime onSave={saveProfile} onResetPassword={resetPassword} onUpload={uploadFile} />
+    <ProfileEditor profile={activeAccount.profile} profileVersion={activeAccount.profileVersion ?? ''} firstTime platformName={activeAccount.platformName} passwordSet={activeAccount.passwordSet !== false} onSave={saveProfile} onResetPassword={resetPassword} onUpload={uploadFile} />
   ) : route === '/profile/setting' ? (
-    <ProfileEditor profile={activeAccount.profile} profileVersion={activeAccount.profileVersion ?? ''} onSave={saveProfile} onResetPassword={resetPassword} onUpload={uploadFile} />
+    <ProfileEditor profile={activeAccount.profile} profileVersion={activeAccount.profileVersion ?? ''} platformName={activeAccount.platformName} passwordSet={activeAccount.passwordSet !== false} onSave={saveProfile} onResetPassword={resetPassword} onUpload={uploadFile} />
   ) : isPayrollRoute(route) ? (
     <PayrollWorkspace
       currentUserId={activeAccount.id}
@@ -589,7 +597,7 @@ function LandingPage({ account, onNavigate }: { account: StoredAccount; onNaviga
     actions.push({ number: '07', label: '总审计', description: '查看月度与年度统计', route: '/audit/overview', icon: ChartNoAxesCombined });
   }
 
-  return (
+  return (<>
     <section className="content-card landing-card">
       <div className="landing-card__intro">
         <p className="eyebrow">工资申报</p>
@@ -608,7 +616,8 @@ function LandingPage({ account, onNavigate }: { account: StoredAccount; onNaviga
         })}
       </div>
     </section>
-  );
+    <PlatformSubsidyPanel records={account.salaryRecords} />
+  </>);
 }
 
 function navigate(route: AppRoute) {
