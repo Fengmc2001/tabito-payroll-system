@@ -189,6 +189,8 @@ async function verify() {
   assert.equal(await a.getByRole('button',{name:/添加控除|修改控除/}).count(), 0);
   await shown(a, '/pay/salary/batch', a.locator('.batch-payroll-form'));
   await target.selectOption(ownOption);
+  // Switching people awaits the unsaved-changes guard and remounts the batch form.
+  await delegated.getByRole('heading', {name:'本人批量申报', exact:true}).waitFor();
   assert.equal(await target.inputValue(), self);
   await shown(a, '/pay/salary/self-batch', a.locator('.app-nav__child[aria-current=page]').filter({hasText:'本人批量申报'}));
   await target.locator('option[value="' + self + '"]:checked').waitFor({state:'attached'});
